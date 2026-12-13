@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pmw-md2word"
+version = "1.0.0"
+description = "跨平台 Markdown → Word 转换（pandoc + Lua 过滤器 + SVG 矢量恢复）"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    # SVG → PNG 转换后端（系统没有 rsvg-convert 时按此顺序回退使用）
+    "cairosvg==2.9.1",
+    "svglib==2.5.0",
+]
+
+[project.optional-dependencies]
+# lxml 可选：restore_svg.py 会自动选用 lxml（解析更快）；
+# 不安装则回退纯标准库实现，输出等价
+lxml = ["lxml==6.2.1"]
+
+[project.scripts]
+pmw = "pmw_md2word.make_word:main"
+
+[tool.setuptools]
+# 项目根目录本身就是包目录，映射包 pmw_md2word 到 "."
+package-dir = {"pmw_md2word" = "."}
+packages = ["pmw_md2word"]
+
+[tool.setuptools.package-data]
+pmw_md2word = [
+    "*.lua",
+    "*.csl",
+    "*.yaml",
+    "*.docx",
+    "*.sh",
+    "pmw",
+    "pmw.bat",
+    "prompt1.md",
+    "dir_pmw_test/*.md",
+    "dir_pmw_test/*.bib",
+    "dir_pmw_test/*.svg",
+]

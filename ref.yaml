@@ -1,0 +1,26 @@
+---
+title: Title 标题
+subtitle: Subtitle 副标题
+author: Author 作者
+data: Date 日期
+toc: false
+toc-title: "目录"
+
+figureTitle: "图 S"
+tableTitle: "表 S"
+
+figureTemplate: '**$$figureTitle$$$$i$$.** $$t$$'
+tableTemplate: '**$$tableTitle$$$$i$$.** $$t$$'
+
+figPrefix:
+  - "图 S"
+  - "图 S"
+
+tblPrefix:
+  - "表 S"
+  - "表 S"
+
+figPrefixTemplate: "**$$p$$$$i$$**"
+tblPrefixTemplate: "**$$p$$$$i$$**"
+
+---
