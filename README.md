@@ -23,6 +23,10 @@ SVG → PNG 转换后端三选一（自动检测，按顺序选用，有一个�
 
 ### 安装
 
+```sh
+git clone https://github.com/echoadmin9/pmw_md2word.git
+```
+
 - 方式一 pip 安装：在包目录下执行 `pip install .`（自动安装 cairosvg / svglib），装好后 `pmw` 命令直接可用
 - 方式二 PATH 方式（免安装）：`export PATH="<包目录>:$PATH"`
 
