@@ -12,7 +12,7 @@
 ### 环境依赖（需自行安装）
 
 - `pandoc` —— 转换核心，安装官方安装包即可
-- `pandoc-crossref` —— 图表、公式交叉引用，需能在 PATH 中找到
+- `pandoc-crossref` —— 图表、公式交叉引用，需能在 PATH 中找到，正常情况下pandoc自带，不用重复安装
 - `Python ≥ 3.9` —— 运行转换脚本
 
 SVG → PNG 转换后端三选一（自动检测，按顺序选用，有一个即可）：
@@ -66,7 +66,7 @@ pmw test/main.md -bib ref.bib -csl ref.csl -yaml ref.yaml -docx ref.docx -o pape
 ### 环境依赖（需自行安装）
 
 - `pandoc` —— `brew install pandoc` 或官方安装包
-- `pandoc-crossref` —— `brew install pandoc-crossref` 或官方发布包放入 PATH
+- `pandoc-crossref` —— `brew install pandoc-crossref` 或官方发布包放入 PATH，正常情况下pandoc自带，不用重复安装
 - `Python ≥ 3.9` —— 系统自带即可
 
 SVG → PNG 转换后端三选一（自动检测，按顺序选用，有一个即可）：
@@ -90,7 +90,7 @@ SVG → PNG 转换后端三选一（自动检测，按顺序选用，有一个�
 ### 环境依赖（需自行安装）
 
 - `pandoc` —— 官方安装包（pandoc.org）
-- `pandoc-crossref` —— 下载 exe，放入 PATH 中的目录
+- `pandoc-crossref` —— 下载 exe，放入 PATH 中的目录，正常情况下pandoc自带，不用重复安装
 - `Python ≥ 3.9` —— 官方安装包，安装时勾选 "Add Python to PATH"
 
 SVG → PNG 转换后端（自动检测，按顺序选用，有一个即可）：
