@@ -52,16 +52,36 @@ pmw_md2word/
 `MakeWord` 类 + 命令行入口，对应整体流程的 ①②③：
 
 - **路径与资源解析**（三级）：
-  - 命令行覆盖（`-bib` / `-csl` / `-yaml` / `-docx` / `-o`）：相对路径相对
-    当前目录，绝对路径直接使用，指定后不再走回退逻辑
+  - 命令行覆盖（`-input`/`-i`、`-bib` / `-csl` / `-yaml` / `-docx`、
+    `-output`/`-o`）：相对路径相对当前目录，绝对路径直接使用，指定后
+    不再走回退逻辑；输入与位置参数二选一
   - 项目目录优先：按文件名在 `*.md` 所在目录查找同名资源（保持唯一性）
   - 包内默认回退：`ref.csl` / `ref.yaml` / `ref.docx`；bib 额外回退
     `dir_pmw_test/导出的条目.bib`
 - **check()**：一次性列出缺失的命令与文件并退出
-- **convert()**：启动时输出全部资源文件路径（INPUT / BIB / CSL / YAML /
-  DOCX）与 SVG 转换后端检测结果（各后端可用性 + 实际选用项，复用
-  helper.detect_backends，显示即所用）→ 调用 pandoc（含全部过滤器与参数）
-  → 调用 restore_svg.py 恢复 SVG → 打印总耗时
+- **convert()**：启动时按统一的选项行格式输出 `-encoding` 与
+  `python path` 两行，以及资源行（`-input/-i` / `-bib` / `-csl` /
+  `-yaml` / `-docx` / `-svg` / `-output/-o`；路径均为绝对路径，
+  `-svg` 为选定的后端名，`-input/-i` 只显示 Markdown 路径，输出由
+  `-output/-o` 行单独给出），并通过
+  helper.resolve_backend 选定 SVG 后端（显示即所用）→ 调用 pandoc
+  （含全部过滤器与参数）→ 调用 restore_svg.py 恢复 SVG → 打印总耗时。
+  转换开始时还会打印 `[PYTHON]` 解释器路径与位数，便于发现 pip 安装
+  与 `pmw` / `pmw.bat` 运行所用 Python 不一致的问题。
+  启动阶段的警告（bib 回退、未检测到 SVG 后端、使用包内示例）暂存后
+  统一在 `[OUTPUT]` 行之后输出；它们与资源行同走 stdout，即使调用方
+  分开捕获 stdout/stderr，警告也不会被排到信息块开头。
+  警告之后固定输出一行 `[BACKEND]`，列出 `rsvg-convert` 与 `resvg`
+  各自的可用性（如 `rsvg-convert  : 可用；resvg : 不可用`）。
+  `pmw_md2word.sh` 用 `WARNINGS` 数组实现同样的顺序
+- **`-svg` 后端选择**：`rsvg-convert` / `resvg` 二选一，名称在 `__init__`
+  校验（未知名称直接报错并列出可选值）；是否安装由 `resolve_backend()`
+  按实际环境检测，不可用时抛出带安装提示的错误。
+  选定后端经 `SVG_BACKEND` 环境变量传给 helper.py，保证显示与所用一致
+- **选项行格式**（helper.format_option）：冒号前标签左对齐到固定 14 列
+  （最长标签 `python path`），分隔符用英文 `:` 并紧跟一个空格；冒号后的值不补空格，
+  说明直接跟在值后的 `；` 之后。`[BACKEND]` 行不走该函数：两段状态用
+  `；` 连接，`rsvg-convert` 后固定两个空格
 - **派生属性**：`project_dir`、`markdown_path`、`output_docx`、
   `cache_dir`（项目/tmp）、`intermediate_docx`、`manifest_path`
 
@@ -75,21 +95,34 @@ pmw_md2word/
   - 批量是关键——逐文件调用会让 Lua 过滤器为每次缓存校验启动几十个
     Python 子进程（冷启动约 50-100ms），大项目白白多花数秒
 - **`parallel <任务文件> [--dpi N] [--jobs N]`**：读取 JSON Lines 任务文件
-  （每行 `{"svg", "png", "dpi"}`），线程池并行转换
-  - 转换后端按可用性自动选择：`rsvg-convert`（可执行文件）→ `cairosvg` →
-    `svglib`
+  （每行 `{"svg", "png", "dpi"}`），线程池并行转换；`--dpi` 是任务
+  未带 `dpi` 时的默认分辨率，`--jobs` 是线程池大小
+  - 转换后端按平台默认优先级自动选择——Linux: `rsvg-convert`（可执行
+    文件，**仅 Linux 默认提供**）→ `resvg`；其他系统（Windows/macOS）：
+    `resvg`
+  - `resvg` 来自 pip 包 `resvg-py`，wheel 自带渲染引擎（resvg），
+    不需要任何系统运行库，Windows 32/64 位均可直接安装
   - 每个 PNG 先写 `.part.png` 临时文件再原子替换，保证 Lua 侧永远不会读到
     写了一半的 PNG
-- **`detect_backends()`**（Python API）：检测全部后端的可用性并返回
-  （选中后端名, 状态表）
-  - make_word.py 启动时调用以显示检测结果，转换时 `_pick_backend()` 复用
-    同一检测，保证"启动显示的后端"与"实际转换所用"完全一致
+- **`default_backend_order()`**（Python API）：返回当前平台的后端优先级
+  元组（Linux 为 `rsvg-convert` → `resvg`，其他系统只有 `resvg`）
+- **`probe_backends()`**（Python API）：返回 `{后端名: None/失败原因}`；
+  导入失败时保留异常文本，并在可判定时追加修复提示
+  （resvg 提示 `pip install resvg-py`）
+- **`detect_backends()`**（Python API）：`probe_backends()` 的布尔视图，
+  返回 `{后端名: 是否可用}` 状态表；make_word.py 启动时用它取得状态表
+- **`resolve_backend(requested=None, status=None)`**（Python API）：按
+  `-svg` 指定或平台默认顺序选出实际后端，返回（选中后端名, 状态表）
+  - 指定的后端未知或本机不可用时抛出 `ValueError`，附准确安装提示
+  - make_word.py 启动时调用以显示选定的后端；转换时 `_pick_backend()`
+    读取 `SVG_BACKEND` 环境变量并复用同一函数，保证"启动显示的后端"与
+    "实际转换所用"完全一致
 
 ### 3.3 restore_svg.py —— SVG 恢复
 
-单一实现，XML 库自动选择：优先 lxml（解析与序列化更快），未安装时回退
-纯标准库 xml.etree.ElementTree，两种模式下输出等价（原
-5_restore_svg.py 已与本文件合并）。核心机制：
+单一实现，XML 库自动选择：优先 lxml（随依赖默认安装，解析与序列化更快），
+未安装时回退纯标准库 xml.etree.ElementTree，两种模式下输出等价。
+核心机制：
 
 - **匹配**：按中间 docx 内 PNG 的**内容哈希**反查 manifest——命中才说明该
   PNG 是本流程由 SVG 转换而来，需要恢复矢量图；未命中的位图保持原样
@@ -105,32 +138,96 @@ pmw_md2word/
   条目做 CRC 校验、确认每个 SVG 都确实嵌入，再原子替换输出
   - 未命中任何 SVG 时按字节复制原 docx，不重写 ZIP
 
+### 3.4 输出编码协商（防乱码）
+
+`helper.configure_stdio_encoding()` / `resolve_output_encoding()` 是三个
+Python 入口共用的编码判定层（make_word.py、restore_svg.py 在导入时调用，
+幂等）。乱码的本质是"写出的字节编码"与"终端解释字节的方式"不一致，
+因此不强行使用 UTF-8，而是让代码页与输出字节始终一致：
+
+| 运行环境 | 输出编码 | 代码页 |
+|---|---|---|
+| `-encoding` 参数（其次 `PMW_ENCODING`、`PYTHONIOENCODING`） | 用户指定 | 仅 UTF-8 时切 65001 |
+| 真实控制台（cmd / PowerShell / ConPTY） | UTF-8 | 切 65001 |
+| Git Bash / MSYS2（`MSYSTEM`）/ VS Code（`TERM_PROGRAM`） | UTF-8 | 切 65001 |
+| MobaXterm / Cygwin 伪终端、管道、重定向 | 系统 ANSI 代码页（如 GBK） | 不切换 |
+| 非 Windows（Linux / macOS） | UTF-8 | — |
+
+- 真实控制台由 `GetConsoleMode` 判断：伪终端给原生程序的是管道，判定失败
+- 每次启动打印一行 `[ENCODING]`，统一为 `标签(14列): 值；说明`
+  （如 `-encoding     : utf-8；环境：真实控制台`）；判定为伪终端/管道时
+  额外提示覆盖方法（`-encoding utf-8`）
+- `-encoding`（`MakeWord(encoding=...)`）在参数解析时校验、`convert()` 开始时
+  生效，优先级高于环境变量；编码名经 `helper.normalize_encoding()` 规范化
+- `pmw.bat` 不再执行 `chcp 65001`、不再设置 `PYTHONIOENCODING`——
+  强行 UTF-8 正是 MobaXterm / Cygwin 伪终端乱码的原因
+- helper.py 自身的 stdout 是供 Lua 读取的协议通道（`摘要<TAB>路径`），
+  始终 UTF-8，不参与协商（否则中文路径哈希匹配失败、缓存失效）
+- `_run_pandoc` 的管道泵用增量解码器解码 pandoc 的 UTF-8 输出
+  （4096 字节切块不会截断汉字），并把 CRLF 归一为 LF（避免 Windows
+  文本流二次翻译产生 `\r\r\n`）
+- 传统 `pmw_md2word.sh` 流程的日志与 pandoc 输出以 UTF-8 产生；目标
+  编码非 UTF-8 时经 `iconv` 转码，并导出 `PMW_ENCODING` 供
+  restore_svg.py 使用
+
 ## 4. Shell 实现
 
 ### 4.1 pmw_md2word.sh —— Linux 原流程（bash）
 
-与 make_word.py 职责对应，但全部用 bash + 系统工具实现，不依赖 pip 包：
+与 make_word.py 职责与行为一致，但用 bash + 系统工具实现，不依赖 pip 包：
 
-- **参数解析**：`-bib/-csl/-yaml/-docx/-o` 顺序无关，未知选项/缺值/多余
-  参数报错
-- **依赖检查**：`pandoc`、`pandoc-crossref`、`rsvg-convert`、`parallel`
-  （GNU）、`sha256sum`、`python3`，缺失一次性列出
-- **资源解析**：覆盖优先，否则项目目录同名文件优先、回退脚本目录
-- **pandoc 调用**：与 pmw 命令参数一致，其中 SVG 缓存用 **4_svg_cache.lua**
-  （Linux 版：哈希用 `sha256sum`、并行转换用 GNU `parallel` 直调
-  `rsvg-convert`，不经 helper.py）
-- **恢复**：调用 `restore_svg.py`（自动选用 lxml，未安装则回退标准库，
-  输出等价）
+- **参数解析**：`-input/-i`、`-bib/-csl/-yaml/-docx`、`-output/-o`、
+  `-svg`、`-encoding`，顺序无关；输入与位置参数二选一；未知选项/
+  缺值/多余参数/非法后端/非法编码的报错文本与 make_word.py 逐字一致
+- **路径规则**：与 make_word.py 相同——相对路径相对当前目录，绝对路径
+  直接使用；包内示例 `dir_pmw_test/test.md` 在任意目录下可用；
+  项目目录 = Markdown 文件所在目录（输出也写在这里）
+- **资源解析**：`-bib/-csl/-yaml/-docx` 指定时相对当前目录；未指定时
+  项目目录同名文件优先、缺失回退包目录；参考文献再回退
+  `dir_pmw_test/`，警告与缺失列表和 make_word.py 一致
+- **SVG 后端**：与 `helper.resolve_backend` 一致，`-svg` 支持
+  `rsvg-convert` / `resvg`；Linux 默认 `rsvg-convert` → `resvg`，其他
+  系统只有 `resvg`；指定后端不可用、全部缺失时的提示与 Python 相同
+- **第 4 个过滤器按环境选择**：选定后端为 `rsvg-convert`，GNU
+  `parallel` + `sha256sum` 均可用且 `4_svg_cache.lua` 存在时用
+  **4_svg_cache.lua**（Linux 原流程
+  加速：哈希用 `sha256sum`、并行转换用 GNU `parallel` 直调
+  `rsvg-convert`）；否则用 **4_svg_cache_portable.lua**（经 helper.py，
+  与 pmw 完全一致，`-svg resvg` 也走这条）。两种路径的缓存与输出等价
+- **输出与 pmw 对齐**：同样的 `[ENCODING]` / `[PYTHON]` 启动行、资源行、
+  `[OUTPUT]`、`[BACKEND]`（两个后端可用性）、`[TIME]` 与分隔线结构；
+  颜色按 stdout/stderr 是否 TTY 决定，并经 `PMW_COLOR` 传给 Lua 过滤器
+- **编码协商**：优先级与 pmw 相同（`-encoding` > `PMW_ENCODING` >
+  `PYTHONIOENCODING` > 自动）；编码名规范化委托
+  `helper.normalize_encoding`（别名与 Python 的 codecs.lookup 完全一致）；
+  非 UTF-8 时用 `iconv` 转码本脚本日志与 pandoc 输出，并导出
+  `PMW_ENCODING` 给 restore_svg.py
+- **依赖检查**：与 make_word.py 一样检查 `pandoc`、`pandoc-crossref`
+  （`python3` 用于后端探测与恢复）；Linux 加速工具缺失不报错，而是
+  回退跨平台过滤器
+- **pandoc 调用**：工作目录为项目目录的父目录（与 make_word.py 相同），
+  参数一致，过滤器一律传**绝对路径**（与 pmw 的
+  `[INFO] Running filter ...` / `[FILTER]` 输出一致）；pandoc 失败时
+  输出 `pandoc 执行失败（返回码 N）` 并返回 1，与 make_word.py 相同；
+  中断（返回码 130）静默返回 130，对应 make_word.py 的 KeyboardInterrupt
+- **恢复**：调用 `restore_svg.py --no-banner`（自动选用 lxml，未安装则
+  回退标准库，输出等价）；`--no-banner` 让子进程不再重复打印编码行与
+  首尾分隔线，由本脚本统一输出，保证与 pmw 流程逐行一致
 
 ### 4.2 pmw / pmw.bat —— 命令包装
 
-- 把 `python3 make_word.py "$@"` 封装为可放入 PATH 的命令
-- pmw.bat 为 Windows 等效实现
-- 定位包目录、转交参数，无其他逻辑
+- Linux / macOS 使用 `pmw`；Windows 使用 `pmw.bat`（两者启动命令不同）
+- 均定位包目录并在同目录调用 `make_word.py`，把全部参数原样转交，
+  无其他逻辑：`pmw` 优先 `python3`、缺失时回退 `python`；`pmw.bat`
+  优先 `python`、不可用时回退 `py -3`
+- 包装层不输出任何转换信息：`[INPUT]` / `[BACKEND]` 等启动行全部由
+  `make_word.py` 生成，因此 Linux / macOS / Windows 的包装入口逐行一致；
+  `pmw_md2word.sh` 是独立实现，但启动行格式与 `make_word.py` 相同
 
 ## 5. Lua 过滤器（pandoc 执行顺序）
 
-- `1_fix_etal.lua` —— 修正英文文献 et al. 与全角标点（读取 .bib 处理）
+- `1_fix_etal.lua` —— 修正英文文献 et al. 与全角标点（按文献语言处理
+  citeproc 生成的参考文献 Div）
 - `2_breaks.lua` —— 分页符 / 下一页分节符 / 换行符 / 横向页
 - `3_replace_nbsp.lua` —— 不间断空格 → 普通空格
 - `4_svg_cache.lua` —— SVG→PNG 并行缓存 + manifest（Linux 版）
@@ -147,10 +244,14 @@ GNU `parallel`，跨平台版经 helper.py 批量哈希 + 线程池转换。
 
 - **PNG 转换缓存**：SVG→PNG 转换结果缓存在 `项目/tmp/`，以 SVG 内容哈希
   校验有效性。第二次转换起，SVG 未变的图片直接复用 PNG，不再转换
-- **并行转换**：需要转换的 SVG 交给 helper.py 线程池（默认 256 并发）
-  批量转 PNG，而不是逐个串行调用转换后端
-- **批量 SHA-256**：缓存校验与 manifest 写入时，一次 helper.py 进程批量
-  计算全部文件的哈希。此前逐文件启动子进程，每次冷启动约 50-100ms
+- **并行转换**：需要转换的 SVG 交给 helper.py 线程池（跨平台流程）或
+  GNU parallel（Linux 原流程）批量转 PNG（默认 256 并发），而不是逐个
+  串行调用转换后端
+- **批量 SHA-256**：跨平台流程的缓存校验与 manifest 写入，一次 helper.py
+  进程批量计算全部文件的哈希（Linux 原流程用 `sha256sum`）。此前逐文件
+  启动子进程，每次冷启动约 50-100ms
+- **复用缓存哈希**：缓存命中的 PNG 在有效性校验时已算出内容哈希，写入
+  manifest 时直接复用，不再对全部 PNG 重新读取计算（两个过滤器一致）
 - **ZIP 重写优化**（restore 阶段，收益最大）：
   - 已压缩格式的媒体（PNG/JPG 等，按扩展名白名单）写出时用 `ZIP_STORED`
     直接存储——PNG 本身已是压缩数据，zlib 再压一遍压缩率仅 0.96-0.99，

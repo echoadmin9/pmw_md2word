@@ -3,12 +3,12 @@
 #
 # 安装：python -m pip install -r requirements.txt
 #
-# 说明：cairosvg / svglib 为必装依赖，是 SVG → PNG 转换后端
-# （系统没有 rsvg-convert 时按此顺序回退使用）；
-# lxml 为可选依赖：restore_svg.py 会自动选用（解析更快），
-# 不安装则回退纯标准库实现，输出等价。
+# 说明：resvg-py 为默认 SVG → PNG 后端，wheel 自带渲染引擎（resvg），
+# Windows/macOS/Linux 均无需任何系统运行库。
+# lxml 为 XML 处理库，随依赖默认安装：restore_svg.py 优先使用它
+# （解析更快）；未安装时仍会自动回退纯标准库实现，输出等价。
 # 版本均已固定，保证各平台行为一致。
 # ============================================================
 
-cairosvg==2.9.1
-svglib==2.5.0
+resvg-py==0.5.0
+lxml==6.2.1

@@ -8,7 +8,7 @@ pmw_md2word —— 跨平台 Markdown → Word 转换包（基于 pandoc）
 
 用法示例：
   from pmw_md2word import MakeWord
-  MakeWord("test/test.md").convert()   # test 代表任意测试项目
+  MakeWord("test/test.md").convert()   # test 为任意项目目录
 """
 
 from .make_word import MakeWord, MakeWordError

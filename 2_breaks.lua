@@ -55,14 +55,6 @@ local function log_done(message)   log(C.red,   "DONE",   message) end
 
 
 -- ============================================================
--- 逐项日志（默认关闭，保留原有功能）
--- ============================================================
-
-
-local function log_break(message) log(C.green, "BREAK", message) end
-
-
--- ============================================================
 -- OpenXML 节属性构造
 -- ============================================================
 
@@ -146,12 +138,6 @@ local function handle_div(div)
   if class == "pagebreak" then
     pagebreak_count = pagebreak_count + 1
 
-    -- ======================================================
-    -- 逐项分页符日志（默认关闭）
-    -- ======================================================
-
-    -- log_break("MATCH Div pagebreak ✅ 插入分页符")
-
     return pandoc.RawBlock("openxml", [[
 <w:p>
   <w:pPr/>
@@ -165,23 +151,11 @@ local function handle_div(div)
   elseif class == "sectionbreak" then
     sectionbreak_count = sectionbreak_count + 1
 
-    -- ======================================================
-    -- 逐项分节符日志（默认关闭）
-    -- ======================================================
-
-    -- log_break("MATCH Div sectionbreak ✅ 插入下一页分节符")
-
     return sect_paragraph(false)
 
 
   elseif class == "linebreak" then
     linebreak_count = linebreak_count + 1
-
-    -- ======================================================
-    -- 逐项换行符日志（默认关闭）
-    -- ======================================================
-
-    -- log_break("MATCH Div linebreak ✅ 插入换行符")
 
     return pandoc.RawBlock("openxml", [[
 <w:p>
@@ -238,6 +212,9 @@ local function handle_blocks(blocks)
         table.insert(result, sect_paragraph(false))
       end
 
+      -- landscape 只是排版指令：把内部块按原顺序展开到文档流，
+      -- 不保留 Div 自身的 id/class/属性（与横向节边界一起由
+      -- 前后的 sectPr 段落表达）。
       for _, inner in ipairs(block.content) do
         table.insert(result, inner)
       end
@@ -247,12 +224,6 @@ local function handle_blocks(blocks)
 
       landscape_count = landscape_count + 1
       skip_next_pagebreak = true
-
-      -- ======================================================
-      -- 逐项横向块日志（默认关闭）
-      -- ======================================================
-
-      -- log_break("MATCH Div landscape ✅ 插入横向节")
 
     else
       table.insert(result, block)
@@ -281,7 +252,7 @@ return {
 
     log_done(
       string.format(
-        "分页符 %d 个，下一页分节符 %d 个，换行符 %d 个，横向块 %d 个  ✅ ",
+        "分页符 %d 个，下一页分节符 %d 个，换行符 %d 个，横向块 %d 个",
         pagebreak_count,
         sectionbreak_count,
         linebreak_count,

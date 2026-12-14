@@ -64,10 +64,9 @@ end
 
 local function fix_str(t)
   -- 单个 Str 文本的修复规则：
-  --   1. 中文"等。" → 英文 "et al."（先带句点、再不带，两种写法都覆盖）
+  --   1. 中文“等./等” → 英文 "et al."（先处理带句点的写法）
   --   2. 全角标点 → 半角（逗号/括号后补空格，冒号后补空格）
   --   3. 清理连续空格
-  -- 1. "等." → "et al."
   local new_t = t:gsub(ZH_ETAL .. "%.", EN_ETAL)
 
   if new_t == t then
@@ -83,9 +82,7 @@ local function fix_str(t)
   -- 3. 清理连续空格
   new_t = new_t:gsub("  +", " ")
 
-  -- 保留末尾空格，避免跨 run 空格丢失
-  -- new_t = new_t:gsub("%s+$", "")
-
+  -- 故意不清理末尾空格：末尾空格用于跨 run 保留间隔。
   return new_t
 end
 
@@ -99,9 +96,16 @@ local function fix_span_space(inlines)
   -- "xxx <强调>yyy</强调>" 中强调前的空格容易在 Word 里丢失。
   -- 这里把 Str 末尾的空格挪到后一个 Strong/Emph/Span 的开头，
   -- 保证空格始终显式存在于 run 内容中。
+  --
+  -- 用 while 而非 ipairs：匹配到的 Str 与强调节点要一起跳过
+  -- （i + 2）；若在 ipairs 循环中把 inlines[i + 1] 置 nil，
+  -- 下一轮 ipairs 会读到 nil 而提前结束，丢掉后续所有节点。
   local result = {}
+  local i = 1
 
-  for i, el in ipairs(inlines) do
+  while i <= #inlines do
+    local el = inlines[i]
+
     if el.t == "Str" and el.text:match(" $") then
       local next_el = inlines[i + 1]
 
@@ -115,37 +119,27 @@ local function fix_span_space(inlines)
           pandoc.Str(el.text:gsub(" +$", ""))
         )
 
+        -- 把空格插入强调内容开头（原地修改 content 是有意的：
+        -- 强调节点本身随后会被重新构造，旧引用不再使用）
         local inner = next_el.content
-
-        table.insert(
-          inner,
-          1,
-          pandoc.Str(" ")
-        )
+        table.insert(inner, 1, pandoc.Str(" "))
 
         if next_el.t == "Strong" then
-          table.insert(
-            result,
-            pandoc.Strong(inner)
-          )
+          table.insert(result, pandoc.Strong(inner))
         elseif next_el.t == "Emph" then
-          table.insert(
-            result,
-            pandoc.Emph(inner)
-          )
+          table.insert(result, pandoc.Emph(inner))
         else
-          table.insert(
-            result,
-            pandoc.Span(inner, next_el.attr)
-          )
+          table.insert(result, pandoc.Span(inner, next_el.attr))
         end
 
-        inlines[i + 1] = nil
+        i = i + 2
       else
         table.insert(result, el)
+        i = i + 1
       end
-    elseif el ~= nil then
+    else
       table.insert(result, el)
+      i = i + 1
     end
   end
 
@@ -188,31 +182,6 @@ local function process(doc)
       if en then
         en_count = en_count + 1
       end
-
-      -- =================================================
-      -- 逐条文献日志（默认关闭）
-      -- 取消注释即可恢复原有颜色及格式
-      -- =================================================
-
-      -- log(
-      --   en and C.green or C.red,
-      --   en and "EN" or "ZH",
-      --   "%-45s lang=%s",
-      --   ref.id,
-      --   lang_str
-      -- )
-
-    else
-      -- =================================================
-      -- 缺失语言信息日志（默认关闭）
-      -- =================================================
-
-      -- log(
-      --   C.red,
-      --   "WARNING",
-      --   "%-45s lang=nil（将跳过）",
-      --   ref.id
-      -- )
     end
   end
 
@@ -242,19 +211,6 @@ local function process(doc)
 
           if new_t ~= s.text then
             replace_count = replace_count + 1
-
-            -- =====================================
-            -- 逐条替换日志（默认关闭）
-            -- =====================================
-
-            -- log(
-            --   C.green,
-            --   "FIX",
-            --   "%q  ->  %q",
-            --   s.text,
-            --   new_t
-            -- )
-
             return pandoc.Str(new_t)
           end
         end,

@@ -6,6 +6,11 @@
 -- 底层工具：sha256sum（哈希）+ rsvg-convert / GNU parallel（并行转换）。
 -- 跨平台版见 4_svg_cache_portable.lua（经 helper.py 调用）。
 --
+-- SVG_BACKEND 在本文件中不生效：pmw_md2word.sh 只在选定 rsvg-convert
+-- 时使用本文件，转换固定调用 rsvg-convert。
+-- SVG_DPI / SVG_JOBS 可覆盖分辨率与并行数（默认 300 / 256，
+-- 小于 1 的非法值回退默认）。
+--
 -- 优先从环境变量 SVG_PROJECT_NAME 获取项目目录名；
 -- 未设置时，根据 Pandoc 输入的 Markdown 路径自动识别。
 --
@@ -16,8 +21,8 @@
 --   <项目>/tmp/<名称>_parallel_jobs.txt
 --
 -- 图片路径解析规则（./test/xxx 写法相对于 Markdown 所在目录）：
---   1. 项目目录/原路径
---   2. 以项目目录开头的路径
+--   1. 已以“项目目录/”开头的路径（存在则直接使用）
+--   2. 项目目录/原路径（项目内相对路径）
 --   3. 相对于工作目录的路径（仅非 SVG）
 --   4. 旧项目名映射
 --
@@ -236,15 +241,23 @@ local CACHE = PROJECT .. "/tmp"
 local MANIFEST = CACHE .. "/" .. MD_BASENAME .. "_manifest.json"
 local JOBFILE = CACHE .. "/" .. MD_BASENAME .. "_parallel_jobs.txt"
 
--- 转换参数
-local JOBS = 256                      -- 并行转换任务数（GNU parallel -j）
-local DPI = 300                       -- SVG → PNG 分辨率
-local CACHE_VERSION = "v2"            -- 缓存结构版本：改动缓存字段时递增
+-- 转换参数（可由环境变量覆盖；非法值回退默认）
+local JOBS = tonumber(os.getenv("SVG_JOBS")) or 256   -- GNU parallel -j
+local DPI = tonumber(os.getenv("SVG_DPI")) or 300     -- SVG → PNG 分辨率
+local CACHE_VERSION = "v2"                            -- 缓存结构版本：改动缓存字段时递增
+
+if JOBS < 1 then
+  JOBS = 256
+end
+
+if DPI < 1 then
+  DPI = 300
+end
 
 -- 收集阶段的状态表
 local images = {}          -- source（项目内 SVG 相对路径）→ 缓存条目
 local image_sources = {}   -- Markdown 中的原始 SVG 路径 → source
-local other_sources = {}   -- Markdown 中的原始非 SVG 路径 → 绝对路径
+local other_sources = {}   -- Markdown 中的原始非 SVG 路径 → 绝对路径 / false（未找到）
 local pending = {}         -- 缓存失效、待转换的 SVG
 local old_manifest = {}    -- 上次转换的 Manifest（缓存有效性判断用）
 local png_sources = {}     -- 缓存 PNG 路径 → source（检测路径冲突）
@@ -269,7 +282,6 @@ local log_impl = L.log
 -- 标签配色：FILTER/DONE/WARNING 红色，中间的 SVG/INFO 等信息输出绿色
 local function log(message)         log_impl(C.green,  "SVG",     message) end
 local function log_filter(message)  log_impl(C.red,    "FILTER",  message) end
-local function log_info(message)    log_impl(C.green,  "INFO",    message) end
 local function log_done(message)    log_impl(C.red,    "DONE",    message) end
 local function log_warning(message) log_impl(C.red,    "WARNING", message) end
 local function log_error(message)   log_impl(C.red,    "ERROR",   message) end
@@ -309,20 +321,21 @@ local function exists(path)
 end
 
 local function valid_png(path)
-  -- 校验 PNG：文件头魔数正确且大小 > 100 字节（排除空文件/残缺文件）
+  -- 校验 PNG：魔数正确且紧跟 IHDR 块。不设大小下限——极小的 SVG
+  -- 转出的 PNG 可能不足 100 字节；魔数 + IHDR 已能排除空文件与残缺文件。
   local file = io.open(path, "rb")
 
   if not file then
     return false
   end
 
-  local signature = file:read(8)
-  local size = file:seek("end")
+  local head = file:read(16)
   file:close()
 
-  return signature == "\137PNG\r\n\26\n"
-    and size ~= nil
-    and size > 100
+  return head ~= nil
+    and #head == 16
+    and head:sub(1, 8) == "\137PNG\r\n\26\n"
+    and head:sub(13, 16) == "IHDR"
 end
 
 local function dirname(path)
@@ -421,7 +434,11 @@ local function load_manifest()
   local ok, result = pcall(pandoc.json.decode, content)
 
   if not ok or type(result) ~= "table" then
-    error("Invalid manifest: " .. MANIFEST)
+    -- 损坏/截断的 Manifest 视为冷缓存：重新转换全部 SVG，
+    -- 不让一个临时文件阻断整个构建。
+    log_warning("Manifest 无法解析，按无缓存处理: " .. MANIFEST)
+    old_manifest = {}
+    return
   end
 
   old_manifest = result
@@ -571,7 +588,9 @@ end
 
 local function cache_valid(source, png, digest)
   -- 判断缓存 PNG 是否有效：PNG 本身完整 + 上次 Manifest 中
-  -- 哈希/路径/dpi/版本一致 + PNG 内容哈希一致
+  -- 哈希/路径/dpi/版本一致 + PNG 内容哈希一致。
+  -- 有效时一并返回已算好的内容哈希，供写 Manifest 时直接复用，
+  -- 避免对缓存命中的 PNG 再算一遍 SHA-256（与跨平台版一致）。
   if not valid_png(png) then
     return false
   end
@@ -602,7 +621,13 @@ local function cache_valid(source, png, digest)
     return false
   end
 
-  return sha256_file(png) == previous.png_sha256
+  local png_digest = sha256_file(png)
+
+  if png_digest ~= previous.png_sha256 then
+    return false
+  end
+
+  return true, png_digest
 end
 
 
@@ -647,7 +672,12 @@ local function collect_svg(original)
     cache_version = CACHE_VERSION,
   }
 
-  if not cache_valid(source, png, digest) then
+  local valid, png_digest = cache_valid(source, png, digest)
+
+  if valid then
+    -- 缓存命中：直接记录已验证的内容哈希，写 Manifest 时无需重算
+    images[source].png_sha256 = png_digest
+  else
     pending[source] = png
   end
 end
@@ -731,12 +761,19 @@ local function convert_pending()
 
   assert(file:close())
 
-  execute(
-    "parallel -j " .. tostring(JOBS) ..
-    " --halt now,fail=1 < " .. quote(JOBFILE)
-  )
+  -- 转换失败也要删除任务文件，避免 tmp/ 留下残留
+  local ok, failure = pcall(function()
+    execute(
+      "parallel -j " .. tostring(JOBS) ..
+      " --halt now,fail=1 < " .. quote(JOBFILE)
+    )
+  end)
 
   os.remove(JOBFILE)
+
+  if not ok then
+    error(failure)
+  end
 
   -- 转换后逐个校验 PNG 完整性（魔数 + 大小），防止残缺文件进入 Manifest
   for source, png in pairs(pending) do
@@ -756,13 +793,14 @@ end
 local function write_manifest()
   -- 写出本次转换的 Manifest（先写 .tmp 再 rename，保证内容完整）；
   -- 供 restore_svg.py 恢复 SVG 矢量图。
-  -- 转换后 PNG 内容可能变化，需重新计算其哈希再写入。
-  for _, entry in pairs(images) do
-    if not valid_png(entry.png) then
-      error("Invalid PNG before manifest write: " .. entry.png)
+  -- 只需重新计算本次转换过的 PNG 的哈希；缓存命中的 PNG 已在
+  -- cache_valid() 中校验并复用其哈希，不再重复读取大文件。
+  for source, png in pairs(pending) do
+    if not valid_png(png) then
+      error("Invalid PNG before manifest write: " .. png)
     end
 
-    entry.png_sha256 = sha256_file(entry.png)
+    images[source].png_sha256 = sha256_file(png)
   end
 
   local temporary = MANIFEST .. ".tmp"
@@ -799,18 +837,13 @@ local function replace(img)
   -- 非 SVG 换成解析出的绝对路径，交给 pandoc 嵌入。
   local original = img.src
 
-  -- SVG：替换为 PNG 缓存路径
+  -- SVG：替换为 PNG 缓存路径（image_sources 与 images 同时登记，
+  -- 命中 image_sources 就一定有对应条目）
   local source = image_sources[original]
 
   if source then
-    local entry = images[source]
-
-    if entry then
-      img.src = entry.png
-      return img
-    end
-
-    return nil
+    img.src = images[source].png
+    return img
   end
 
   -- 非 SVG：替换为绝对路径，不做格式转换

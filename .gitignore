@@ -1,0 +1,9 @@
+__pycache__/
+build/
+dist/
+*.egg-info/
+dir_pmw_test/tmp/
+!dir_pmw_test/test.docx
+dir_pmw_test/*.docx
+*.docx
+!ref.docx

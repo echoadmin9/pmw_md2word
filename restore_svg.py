@@ -5,7 +5,6 @@ restore_svg.py —— 将 SVG 矢量数据恢复到 DOCX
 
 XML 库自动选择：优先 lxml（解析与序列化更快），未安装时回退
 纯标准库 xml.etree.ElementTree，两种模式下输出等价。
-（原 5_restore_svg.py 与本文件已合并。）
 
 纯本地处理，不发送网络请求。
 
@@ -15,6 +14,9 @@ XML 库自动选择：优先 lxml（解析与序列化更快），未安装时�
 
 用法：
     python restore_svg.py 输入.docx 输出.docx manifest.json
+
+    --no-banner 为内部选项（供 pmw_md2word.sh 调用）：不再重复打印
+    编码行与首尾分隔线，由外壳脚本统一输出。
 """
 
 import argparse
@@ -29,24 +31,27 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-# Windows 默认编码（如 cp1252）可能无法输出中文等字符，
-# 统一改为 UTF-8 + 替换策略，避免 UnicodeEncodeError。
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+# Windows 默认编码（如 cp1252 / GBK）与终端解释方式不一致会导致中文
+# 乱码；统一走 helper 的编码协商（与 make_word.py 同一入口），
+# 单独运行本脚本与经 pmw / pmw.bat 运行时表现一致。
+try:
+    from . import helper as _helper
+except ImportError:
+    import helper as _helper
+
+_OUTPUT_ENCODING, _ENCODING_NOTE = _helper.configure_stdio_encoding()
 
 
 # ============================================================
 # XML 命名空间
 # ============================================================
 
-NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-NS_ASVG = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
-NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
-NS_CT = "http://schemas.openxmlformats.org/package/2006/content-types"
+# Office 文档内使用的 XML 命名空间（固定 URI，不可更改）
+NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"          # a:blip / a:extLst
+NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"  # r:embed
+NS_ASVG = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"    # asvg:svgBlip
+NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships"  # .rels 部件
+NS_CT = "http://schemas.openxmlformats.org/package/2006/content-types"   # [Content_Types].xml
 
 
 # ============================================================
@@ -91,11 +96,13 @@ except ImportError:
     _LXML_PARSER = None
     _HAS_LXML = False
 
+# 图片关系类型（.rels 中 Relationship/@Type 的固定值）
 IMAGE_REL_TYPE = (
     "http://schemas.openxmlformats.org/"
     "officeDocument/2006/relationships/image"
 )
 
+# Office 2016+ SVG 扩展的固定 URI（svgext 列表项使用）
 SVG_EXT_URI = "{96DAC541-7B7A-43D3-8B79-37D633B846F7}"
 
 # 重写 ZIP 时不再二次压缩的媒体格式：这些格式本身已是压缩数据，
@@ -110,6 +117,8 @@ STORE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".we
 # ANSI 颜色码：配色与 Lua 过滤器统一（分割线紫色 #8B208A，
 # FILTER/DONE/WARNING 红色 #BD0026，中间信息绿色 #37AB78）
 class C:
+    """ANSI 配色（色值与 Lua 过滤器、make_word.py 相同）。"""
+
     RESET = "\033[0m"
     BOLD = "\033[1m"
     PURPLE = "\033[38;2;139;32;138m"   # #8B208A 分割线
@@ -122,29 +131,41 @@ class C:
 TAG_COLORS = {
     "FILTER": C.RED,
     "INFO": C.GREEN,
-    "SVG": C.GREEN,
     "DONE": C.RED,
     "WARNING": C.RED,
     "ERROR": C.RED,
 }
 
 
+# 颜色仅在终端启用：重定向到文件/管道时输出纯文本，
+# 避免日志中出现转义序列乱码（检测逻辑见 helper.py）。
+_STDOUT_COLOR = _helper.stream_supports_color(sys.stdout)
+_STDERR_COLOR = _helper.stream_supports_color(sys.stderr)
+
+
+# 88 字符分割线，与 Lua 过滤器及包装层输出保持一致
 SEPARATOR = "─" * 88
 
 
 def separator():
     """输出 88 字符紫色分割线（#8B208A，与包装层统一）。"""
-    print(f"{C.PURPLE}{SEPARATOR}{C.RESET}", flush=True)
+    if _STDOUT_COLOR:
+        print(f"{C.PURPLE}{SEPARATOR}{C.RESET}", flush=True)
+    else:
+        print(SEPARATOR, flush=True)
 
 
 def log(message, tag="INFO"):
     """输出一行日志：标签按 TAG_COLORS 配色加粗，消息不配色。"""
     label = f"[{tag:<8}]"
-    print(
-        f"{TAG_COLORS.get(tag, C.PURPLE)}{C.BOLD}{label}{C.RESET} "
-        f"{message}",
-        flush=True,
-    )
+    if _STDOUT_COLOR:
+        print(
+            f"{TAG_COLORS.get(tag, C.PURPLE)}{C.BOLD}{label}{C.RESET} "
+            f"{message}",
+            flush=True,
+        )
+    else:
+        print(f"{label} {message}", flush=True)
 
 
 def log_warning(message):
@@ -155,11 +176,14 @@ def log_warning(message):
 def log_error(message):
     """输出红色 ERROR 标签的日志到 stderr。"""
     label = f"[{'ERROR':<8}]"
-    print(
-        f"{TAG_COLORS['ERROR']}{C.BOLD}{label}{C.RESET} {message}",
-        file=sys.stderr,
-        flush=True,
-    )
+    if _STDERR_COLOR:
+        print(
+            f"{TAG_COLORS['ERROR']}{C.BOLD}{label}{C.RESET} {message}",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        print(f"{label} {message}", file=sys.stderr, flush=True)
 
 
 # ============================================================
@@ -174,8 +198,9 @@ def sha256(data):
 def resolve_manifest_asset(value, base):
     """将 Manifest 中的路径解析为本地绝对路径。
 
-    Manifest 由 Lua 过滤器在 pandoc 工作目录（项目父目录）下生成，
-    其内路径均相对该目录；base 由 manifest 文件位置推导。
+    Manifest 中的路径现在通常由 Lua 过滤器写成绝对路径；早期/相对
+    形式则以 pandoc 工作目录（项目父目录）为基准，base 由 manifest
+    文件位置推导。
     """
     path = Path(str(value)).expanduser()
 
@@ -304,14 +329,20 @@ def copy_local_file(source, destination):
 # ============================================================
 
 def load_manifest(manifest_path):
+    """读取并校验 Manifest，返回（PNG 内容哈希 → SVG 路径, 全部 SVG 路径集合）。
+
+    Manifest 不存在时返回空表（只做普通 DOCX 转换，不恢复 SVG）；
+    Manifest 中的路径相对 pandoc 工作目录（项目父目录）解析，并逐个
+    校验 SVG/PNG 的 SHA-256，防止缓存文件被改动后错挂矢量图。
+    """
     if not manifest_path.is_file():
         log_warning(
             "Manifest 不存在；不会恢复 SVG，DOCX 图片将保持原样。"
         )
         return {}, set()
 
-    # Manifest 位于 <项目父目录>/<项目>/tmp/<名称>_manifest.json，
-    # 其中路径均相对项目父目录（pandoc 工作目录）。
+    # Manifest 位于 <项目父目录>/<项目>/tmp/<名称>_manifest.json。
+    # 其中路径通常是绝对路径；相对路径按 pandoc 工作目录（项目父目录）解析。
     base = manifest_path.resolve().parents[2]
 
     try:
@@ -569,7 +600,11 @@ def ensure_svg_blip(blip, rel_root, relationships, part, svg_zip_path):
 # ============================================================
 
 def ensure_svg_content_type(content):
-    """确保 [Content_Types].xml 声明了 svg 扩展名（缺失时补 Default 条目）。"""
+    """确保 [Content_Types].xml 声明了 svg 扩展名，返回是否实际修改。
+
+    已有 svg 声明时不重写该部件（保留原始字节，也避免把未改动
+    条目算进写出后的 CRC 自检）。
+    """
     types_name = "[Content_Types].xml"
 
     if types_name not in content:
@@ -582,15 +617,18 @@ def ensure_svg_content_type(content):
         for node in root.findall(f"{{{NS_CT}}}Default")
     )
 
-    if not has_svg:
-        node = ET.SubElement(
-            root,
-            f"{{{NS_CT}}}Default",
-        )
-        node.set("Extension", "svg")
-        node.set("ContentType", "image/svg+xml")
+    if has_svg:
+        return False
+
+    node = ET.SubElement(
+        root,
+        f"{{{NS_CT}}}Default",
+    )
+    node.set("Extension", "svg")
+    node.set("ContentType", "image/svg+xml")
 
     content[types_name] = xml_bytes(root)
+    return True
 
 
 # ============================================================
@@ -779,8 +817,8 @@ def restore(input_docx, output_docx, manifest_path):
 
     # 写盘前的最终审计：图片引用数量必须与处理前完全一致，
     # 防止多挂或漏挂关系导致文档损坏。
-    ensure_svg_content_type(content)
-    changed_names.add("[Content_Types].xml")
+    if ensure_svg_content_type(content):
+        changed_names.add("[Content_Types].xml")
 
     final_image_refs, final_missing = audit_image_references(content)
 
@@ -875,7 +913,7 @@ def restore(input_docx, output_docx, manifest_path):
 # ============================================================
 
 def main():
-    """命令行入口：python restore_svg.py 输入.docx 输出.docx manifest.json"""
+    """命令行入口：python restore_svg.py [--no-banner] 输入.docx 输出.docx manifest.json"""
     parser = argparse.ArgumentParser(
         description="仅恢复 SVG 图片；其他图片保持原样，不访问网络"
     )
@@ -895,10 +933,31 @@ def main():
         type=Path,
         help="SVG 缓存 manifest.json",
     )
+    parser.add_argument(
+        "--no-banner",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
 
     args = parser.parse_args()
 
-    separator()
+    # --no-banner 供 pmw_md2word.sh 使用：外壳流程已经打印过编码行并自行
+    # 管理分隔线，这里不再重复，保证两个入口的输出逐行一致。
+    # 单独运行本脚本时（无此参数）仍打印编码依据与首尾分隔线。
+    show_banner = not args.no_banner
+
+    if show_banner:
+        # 编码为自动判定时说明依据（经 make_word.py 调用时由后者打印，
+        # 单独运行本脚本时在这里打印，避免重复）
+        if _ENCODING_NOTE:
+            log(
+                _helper.format_option(
+                    "-encoding", _OUTPUT_ENCODING, _ENCODING_NOTE
+                ),
+                tag="ENCODING",
+            )
+
+        separator()
 
     try:
         restore(
@@ -908,10 +967,12 @@ def main():
         )
     except Exception as exc:
         log_error(str(exc))
-        separator()
+        if show_banner:
+            separator()
         sys.exit(1)
 
-    separator()
+    if show_banner:
+        separator()
 
 
 if __name__ == "__main__":

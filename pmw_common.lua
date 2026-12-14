@@ -25,18 +25,26 @@
 
 local M = {}
 
-M.C = {
-  reset  = "\27[0m",
-  bold   = "\27[1m",
-  purple = "\27[38;2;139;32;138m",   -- #8B208A 分割线
-  green  = "\27[38;2;55;171;120m",    -- #37AB78
-  red    = "\27[38;2;189;0;38m",      -- #BD0026
-}
+-- 颜色开关：调用方（make_word.py / pmw_md2word.sh）在 stderr 被
+-- 重定向到文件/管道时设置 PMW_COLOR=0，此时所有日志输出纯文本，
+-- 避免日志中出现转义序列乱码；未设置（如直接以 pandoc
+-- --lua-filter 运行）时保持彩色。
+if os.getenv("PMW_COLOR") == "0" then
+  M.C = { reset = "", bold = "", purple = "", green = "", red = "" }
+else
+  M.C = {
+    reset  = "\27[0m",
+    bold   = "\27[1m",
+    purple = "\27[38;2;139;32;138m",   -- #8B208A 分割线
+    green  = "\27[38;2;55;171;120m",    -- #37AB78
+    red    = "\27[38;2;189;0;38m",      -- #BD0026
+  }
+end
 
 M.SEPARATOR = string.rep("─", 88)
 
--- pandoc 提供当前过滤器脚本路径（绝对或相对，与 "Running filter ..."
--- 行一致），日志中打印完整文件名。
+-- pandoc 提供当前过滤器脚本路径（可能为绝对或相对路径），
+-- 原样用于日志，与 pandoc 的 "Running filter ..." 行保持一致。
 M.script_file = PANDOC_SCRIPT_FILE or "unknown.lua"
 
 
@@ -48,10 +56,14 @@ end
 
 
 function M.log(color, tag, fmt, ...)
-  -- 通用日志：标签着色加粗、消息不配色；fmt 支持格式化参数
+  -- 通用日志：标签着色加粗、消息不配色；fmt 支持格式化参数。
+  -- 没有格式化参数时不做 string.format——消息里可能含 %（如文件名
+  -- "50%.svg"），无条件格式化会抛 "invalid conversion"。
+  local message = select("#", ...) > 0 and string.format(fmt, ...) or fmt
+
   io.stderr:write(
     color .. M.C.bold .. string.format("[%-8s]", tag) .. M.C.reset ..
-    " " .. string.format(fmt, ...) .. "\n"
+    " " .. message .. "\n"
   )
   io.stderr:flush()
 end

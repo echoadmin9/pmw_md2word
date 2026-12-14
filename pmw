@@ -10,8 +10,14 @@
 # ============================================================
 set -euo pipefail
 
-# 包目录：本脚本所在目录（符号链接也按真实路径解析）
-PACKAGE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# 包目录：本脚本真实所在目录（逐级解析符号链接，支持把 pmw 软链到 PATH）
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [[ -L "$SCRIPT_PATH" ]]; do
+    SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+    SCRIPT_PATH="$(readlink "$SCRIPT_PATH")"
+    [[ "$SCRIPT_PATH" == /* ]] || SCRIPT_PATH="$SCRIPT_DIR/$SCRIPT_PATH"
+done
+PACKAGE_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 
 # 优先 python3；部分老发行版只有 python 命令，做一次回退探测
 PYTHON_BIN="python3"

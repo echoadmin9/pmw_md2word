@@ -7,17 +7,15 @@ name = "pmw-md2word"
 version = "1.0.0"
 description = "跨平台 Markdown → Word 转换（pandoc + Lua 过滤器 + SVG 矢量恢复）"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
-    # SVG → PNG 转换后端（系统没有 rsvg-convert 时按此顺序回退使用）
-    "cairosvg==2.9.1",
-    "svglib==2.5.0",
+    # SVG → PNG 转换后端。resvg-py 的 wheel 自带渲染引擎（resvg），
+    # Windows/macOS/Linux 都无需系统运行库，是默认后端
+    "resvg-py==0.5.0",
+    # XML 处理。restore_svg.py 优先使用 lxml（解析更快）；
+    # 未安装时自动回退纯标准库实现，输出等价
+    "lxml==6.2.1",
 ]
-
-[project.optional-dependencies]
-# lxml 可选：restore_svg.py 会自动选用 lxml（解析更快）；
-# 不安装则回退纯标准库实现，输出等价
-lxml = ["lxml==6.2.1"]
 
 [project.scripts]
 pmw = "pmw_md2word.make_word:main"

@@ -1,7 +1,8 @@
 -- ============================================================
 -- 4_svg_cache_portable.lua
 --
--- 跨平台版 Pandoc SVG → PNG 并行缓存过滤器（供 pmw 命令/make_word.py 使用）
+-- 跨平台版 Pandoc SVG → PNG 并行缓存过滤器（供 pmw / pmw.bat / make_word.py
+-- 使用；pmw_md2word.sh 走跨平台回退路径时同样使用）
 --
 -- 与 4_svg_cache.lua 逻辑一致，仅把 Linux 专用命令替换为对
 -- Python 辅助程序 helper.py 的调用（跨平台）：
@@ -9,20 +10,33 @@
 --     → helper.py sha256 <文件>
 --     → helper.py parallel <任务文件>
 --
--- 需要的环境变量（由 pmw 命令/make_word.py 设置）：
+-- Windows UTF-8 路径说明：Lua 原生 io.open/io.popen/os.execute
+-- 按 ANSI 代码页解释路径，中文文件名（如 LTG-元素周期表.svg）
+-- 会打不开。因此：
+--   - 存在性检查用 pandoc.system.list_directory（Haskell 实现）；
+--   - 文件读写/改名用 pandoc.system.read_file/write_file/rename/remove
+--     （pandoc ≥ 3.7.1；旧版回退 io.open，中文路径受限）；
+--   - helper.py 调用统一走 pandoc.pipe（宽字符 API 创建进程，
+--     UTF-8 安全，且不再受 cmd 8K 命令长度限制）。
+--
+-- 需要的环境变量（由 pmw / pmw.bat / make_word.py 设置；
+-- pmw_md2word.sh 退到跨平台过滤器时同样会设置）：
 --   SVG_PROJECT_NAME  项目目录名
 --   SVG_MD_BASENAME   Markdown 文件名（不含扩展名）
 --   SVG_PYTHON        Python 解释器路径
 --   SVG_HELPER        helper.py 路径
---   SVG_DPI / SVG_JOBS  可选，默认 300 / 256
+--   SVG_BACKEND       可选，由 make_word.py / pmw_md2word.sh 选定的转换后端
+--                     （rsvg-convert / resvg），helper.py 据此转换；
+--                     未设置时 helper.py 按平台默认顺序自动选择
+--   SVG_DPI / SVG_JOBS  可选，默认 300 / 256；小于 1 的非法值回退默认
 --
 -- Manifest 与任务文件：
 --   <项目>/tmp/<名称>_manifest.json
 --   <项目>/tmp/<名称>_parallel_jobs.txt
 --
 -- 图片路径解析规则（./test/xxx 写法相对于 Markdown 所在目录）：
---   1. 项目目录/原路径
---   2. 以项目目录开头的路径
+--   1. 已以“项目目录/”开头的路径（存在则直接使用）
+--   2. 项目目录/原路径（项目内相对路径）
 --   3. 相对于工作目录的路径（仅非 SVG）
 --   4. 旧项目名映射
 --
@@ -240,29 +254,38 @@ local CACHE = PROJECT .. "/tmp"
 local MANIFEST = CACHE .. "/" .. MD_BASENAME .. "_manifest.json"
 local JOBFILE = CACHE .. "/" .. MD_BASENAME .. "_parallel_jobs.txt"
 
+-- 转换参数（环境变量非法时回退默认，避免线程池/后端收到 0 或负数）
 local DPI = tonumber(os.getenv("SVG_DPI")) or 300
 local JOBS = tonumber(os.getenv("SVG_JOBS")) or 256
 local CACHE_VERSION = "v2"
 
--- Python 辅助程序（由 pmw 命令/make_word.py 通过环境变量传入）
+if DPI < 1 then
+  DPI = 300
+end
+
+if JOBS < 1 then
+  JOBS = 256
+end
+
+-- Python 辅助程序（由 pmw / pmw.bat / make_word.py 通过环境变量传入）
 local PYTHON = os.getenv("SVG_PYTHON")
 local HELPER = os.getenv("SVG_HELPER")
 
 if not PYTHON or PYTHON == "" then
-  error("缺少环境变量 SVG_PYTHON：请通过 pmw 命令运行")
+  error("缺少环境变量 SVG_PYTHON：请通过 pmw / pmw.bat 运行")
 end
 
 if not HELPER or HELPER == "" then
-  error("缺少环境变量 SVG_HELPER：请通过 pmw 命令运行")
+  error("缺少环境变量 SVG_HELPER：请通过 pmw / pmw.bat 运行")
 end
 
 
-local images = {}          -- source(svg 相对路径) → 缓存条目
+local images = {}          -- source（项目内 SVG 相对路径）→ 缓存条目
 local image_sources = {}   -- Markdown 中的原始 SVG 路径 → source
-local other_sources = {}   -- Markdown 中的原始非 SVG 路径 → 绝对路径
-local pending = {}
-local old_manifest = {}
-local png_sources = {}
+local other_sources = {}   -- Markdown 中的原始非 SVG 路径 → 绝对路径 / false（未找到）
+local pending = {}         -- 缓存失效、待转换的 SVG
+local old_manifest = {}    -- 上次转换的 Manifest（缓存有效性判断用）
+local png_sources = {}     -- 缓存 PNG 路径 → source（检测路径冲突）
 
 
 -- ============================================================
@@ -284,7 +307,6 @@ local log_impl = L.log
 -- 标签配色：FILTER/DONE/WARNING 红色，中间的 SVG/INFO 等信息输出绿色
 local function log(message)         log_impl(C.green,  "SVG",     message) end
 local function log_filter(message)  log_impl(C.red,    "FILTER",  message) end
-local function log_info(message)    log_impl(C.green,  "INFO",    message) end
 local function log_done(message)    log_impl(C.red,    "DONE",    message) end
 local function log_warning(message) log_impl(C.red,    "WARNING", message) end
 local function log_error(message)   log_impl(C.red,    "ERROR",   message) end
@@ -294,43 +316,59 @@ local function log_error(message)   log_impl(C.red,    "ERROR",   message) end
 -- 工具函数
 -- ============================================================
 
--- 双引号引用：POSIX sh 与 Windows cmd 均支持；
--- 拒绝会破坏引用的字符（含 cmd 的 % 变量展开、^ 转义）。
-local function quote(value)
-  value = tostring(value)
+-- 调用 helper.py：经 pandoc.pipe（Haskell 侧实现），进程创建走宽字符 API，
+-- 参数与 stdin/stdout 均为 UTF-8 数据，不受 Windows ANSI 代码页影响；
+-- io.popen/os.execute 则会按 ANSI 解释中文路径导致乱码，不可用于含
+-- 中文文件名的场景。失败时 pandoc.pipe 抛出 {command, error_code, output}。
+local function pipe_helper(args, input)
+  local ok, output = pcall(pandoc.pipe, PYTHON, { HELPER, table.unpack(args) }, input or "")
 
-  if value:find('["$`%%!^%c]') then
-    error("路径包含不支持的字符: " .. value)
+  if not ok then
+    local detail = output
+
+    if type(output) == "table" then
+      local message = tostring(output.command or HELPER)
+        .. "（退出码 " .. tostring(output.error_code) .. "）"
+      local stderr_text = tostring(output.output or "")
+
+      if stderr_text ~= "" then
+        message = message .. ":\n" .. stderr_text
+      end
+
+      error("helper.py 调用失败: " .. message)
+    end
+
+    error("helper.py 调用失败: " .. tostring(detail))
   end
 
-  return '"' .. value .. '"'
-end
-
--- 构造 helper.py 调用命令: "<python>" "<helper>" <参数...>
-local function run_helper(...)
-  local parts = { quote(PYTHON), quote(HELPER) }
-
-  for i = 1, select("#", ...) do
-    parts[#parts + 1] = select(i, ...)
-  end
-
-  return table.concat(parts, " ")
-end
-
-local function execute(command)
-  -- 执行命令（经 os.execute 交给系统 shell），失败时带返回码报错
-  local ok, reason, code = os.execute(command)
-
-  if ok ~= true and ok ~= 0 then
-    error(
-      "Command failed: " .. command ..
-      " (" .. tostring(reason) .. ", " .. tostring(code) .. ")"
-    )
-  end
+  return output
 end
 
 local function exists(path)
-  -- 判断文件是否存在（io.open 可跨平台）
+  -- 判断文件是否存在。Windows 上 Lua 的 io.open 按 ANSI 代码页解释
+  -- 路径，UTF-8 中文文件名会打不开；pandoc.system.list_directory 为
+  -- Haskell 侧实现（全平台 UTF-8 安全），优先使用；
+  -- 旧版 pandoc 缺失该 API 时回退 io.open。
+  if type(pandoc.system.list_directory) == "function" then
+    local dir, name = path:match("^(.*)/+([^/]+)/?$")
+
+    if not dir then
+      dir, name = ".", path
+    end
+
+    local ok, entries = pcall(pandoc.system.list_directory, dir)
+
+    if ok and type(entries) == "table" then
+      for _, entry in ipairs(entries) do
+        if entry == name then
+          return true
+        end
+      end
+
+      return false
+    end
+  end
+
   local file = io.open(path, "rb")
 
   if file then
@@ -341,21 +379,77 @@ local function exists(path)
   return false
 end
 
-local function valid_png(path)
-  -- 校验 PNG：文件头魔数正确且大小 > 100 字节（排除空文件/残缺文件）
-  local file = io.open(path, "rb")
+-- pandoc ≥ 3.7.1 提供 Haskell 侧实现的 read_file/write_file/rename/remove
+-- （UTF-8 安全）；旧版 pandoc 回退 io.open / os.rename / os.remove，
+-- 此时 Windows 上中文路径仍受 ANSI 代码页限制。
+local HAS_SYSTEM_IO = type(pandoc.system.read_file) == "function"
+  and type(pandoc.system.write_file) == "function"
+  and type(pandoc.system.rename) == "function"
+  and type(pandoc.system.remove) == "function"
 
-  if not file then
-    return false
+local function read_file(path)
+  -- 读取文件内容；HAS_SYSTEM_IO 时走 pandoc 的 UTF-8 安全实现
+  if HAS_SYSTEM_IO then
+    return pandoc.system.read_file(path)
   end
 
-  local signature = file:read(8)
-  local size = file:seek("end")
+  local file = assert(io.open(path, "rb"))
+  local content = file:read("*a")
   file:close()
 
-  return signature == "\137PNG\r\n\26\n"
-    and size ~= nil
-    and size > 100
+  return content
+end
+
+local function write_file(path, content)
+  -- pandoc.system.write_file 全平台均按二进制写入（无换行转换）
+  if HAS_SYSTEM_IO then
+    pandoc.system.write_file(path, content)
+    return
+  end
+
+  local file = assert(io.open(path, "wb"))
+  assert(file:write(content))
+  assert(file:close())
+end
+
+local function remove_file(path)
+  -- 删除文件；HAS_SYSTEM_IO 时走 pandoc 的 UTF-8 安全实现
+  if HAS_SYSTEM_IO then
+    pandoc.system.remove(path)
+    return
+  end
+
+  os.remove(path)
+end
+
+local function replace_file(temporary, target)
+  -- 原子替换：先写 .tmp 再 rename 覆盖目标，保证内容完整。
+  -- rename 失败且目标确实存在时才“先删再改名”（Windows 不允许覆盖）；
+  -- 目标不存在说明是其他错误，直接报错，避免误删或丢失旧文件。
+  if HAS_SYSTEM_IO then
+    if pcall(pandoc.system.rename, temporary, target) then
+      return
+    end
+
+    if not exists(target) then
+      error("文件替换失败: " .. target)
+    end
+
+    pandoc.system.remove(target)
+    pandoc.system.rename(temporary, target)
+    return
+  end
+
+  local ok, err = os.rename(temporary, target)
+
+  if not ok and exists(target) then
+    os.remove(target)
+    ok, err = os.rename(temporary, target)
+  end
+
+  if not ok then
+    error("文件替换失败: " .. tostring(err))
+  end
 end
 
 local function working_directory()
@@ -415,35 +509,33 @@ local function sha256_many(paths)
   -- 返回 { [path] = 64 位小写十六进制摘要 }；空列表直接返回空表。
   -- 必须批量：逐文件调用会让每次缓存校验启动几十个 Python 子进程
   -- （Python 冷启动 ~50-100ms），大项目缓存命中时白白多花数秒。
-  -- 注意：命令长度受 Windows cmd 约 8K 字符限制，数百张图仍安全。
+  -- 路径经 pandoc.pipe 以参数传入（UTF-8 安全，无 shell 长度限制）。
   local result = {}
 
   if #paths == 0 then
     return result
   end
 
-  local command = run_helper("sha256")
+  local args = { "sha256" }
 
   for _, path in ipairs(paths) do
-    command = command .. " " .. quote(path)
+    args[#args + 1] = path
   end
 
-  local pipe = assert(io.popen(command, "r"))
+  local output = pipe_helper(args)
 
-  local output = pipe:read("*a")
-  local ok = pipe:close()
+  -- helper.py 输出格式：每行 "摘要<TAB>路径"（路径可含空格）。
+  -- 按行解析、只在第一个 TAB 处切分，路径里即使含 TAB 也不会错位。
+  for line in output:gmatch("[^\r\n]+") do
+    local digest, path = line:match("^([0-9a-fA-F]+)\t(.*)$")
 
-  if not ok then
-    error("SHA-256 failed:\n" .. output)
-  end
-
-  -- helper.py 输出格式：每行 "摘要<TAB>路径"（路径可含空格）
-  for digest, path in output:gmatch("([0-9a-fA-F]+)\t([^\r\n]+)") do
-    result[path] = digest:lower()
+    if digest then
+      result[path] = digest:lower()
+    end
   end
 
   if next(result) == nil then
-    error("SHA-256 输出解析失败: " .. command)
+    error("SHA-256 输出解析失败")
   end
 
   return result
@@ -461,14 +553,16 @@ local function load_manifest()
     return
   end
 
-  local file = assert(io.open(MANIFEST, "rb"))
-  local content = file:read("*a")
-  file:close()
+  local content = read_file(MANIFEST)
 
   local ok, result = pcall(pandoc.json.decode, content)
 
   if not ok or type(result) ~= "table" then
-    error("Invalid manifest: " .. MANIFEST)
+    -- 损坏/截断的 Manifest 视为冷缓存：重新转换全部 SVG，
+    -- 不让一个临时文件阻断整个构建。
+    log_warning("Manifest 无法解析，按无缓存处理: " .. MANIFEST)
+    old_manifest = {}
+    return
   end
 
   old_manifest = result
@@ -617,18 +711,14 @@ end
 -- ============================================================
 
 local function cache_valid(entry)
-  -- 判断缓存 PNG 是否有效：PNG 本身完整 + 上次 Manifest 中
-  -- 哈希/路径/dpi/版本一致 + PNG 内容哈希一致。
-  -- entry.sha256 / entry.png_sha256 已由批量哈希预先算好，
-  -- 未算出的（PNG 不存在或哈希失败）视为缓存失效。
+  -- 判断缓存 PNG 是否有效：上次 Manifest 中哈希/路径/dpi/版本一致 +
+  -- PNG 内容哈希一致（哈希由 helper.py 批量计算，读不出/残缺的
+  -- PNG 必然哈希缺失或不一致，无需再单独做魔数校验；
+  -- 转换输出的有效性由 helper.py 写盘前校验）。
   local source = entry.svg
   local png = entry.png
   local digest = entry.sha256
   local png_digest = entry.png_sha256
-
-  if not valid_png(png) then
-    return false
-  end
 
   if not digest or not png_digest then
     return false
@@ -762,22 +852,23 @@ local function convert_pending()
 
   table.sort(jobs, function(a, b) return a.svg < b.svg end)
 
-  local file = assert(io.open(JOBFILE, "w"))
+  local lines = {}
 
   for _, job in ipairs(jobs) do
-    assert(file:write(pandoc.json.encode(job), "\n"))
+    lines[#lines + 1] = pandoc.json.encode(job)
   end
 
-  assert(file:close())
+  write_file(JOBFILE, table.concat(lines, "\n") .. "\n")
 
-  execute(run_helper("parallel", "--jobs", tostring(JOBS), quote(JOBFILE)))
+  -- 转换失败也要删除任务文件，避免 tmp/ 留下残留
+  local ok, failure = pcall(function()
+    pipe_helper({ "parallel", "--jobs", tostring(JOBS), JOBFILE })
+  end)
 
-  os.remove(JOBFILE)
+  pcall(remove_file, JOBFILE)
 
-  for source, png in pairs(pending) do
-    if not valid_png(png) then
-      error("Invalid PNG after conversion: " .. source)
-    end
+  if not ok then
+    error(failure)
   end
 
   log("Successfully converted: " .. tostring(#jobs))
@@ -797,11 +888,6 @@ local function write_manifest()
 
   for source in pairs(pending) do
     local entry = images[source]
-
-    if not valid_png(entry.png) then
-      error("Invalid PNG before manifest write: " .. entry.png)
-    end
-
     changed[#changed + 1] = entry.png
   end
 
@@ -817,9 +903,6 @@ local function write_manifest()
     end
   end
 
-  local temporary = MANIFEST .. ".tmp"
-  local file = assert(io.open(temporary, "wb"))
-
   -- 没有 SVG 时明确写入 JSON 对象，而不是数组。
   local encoded
 
@@ -829,20 +912,9 @@ local function write_manifest()
     encoded = pandoc.json.encode(images)
   end
 
-  assert(file:write(encoded))
-  assert(file:close())
-
-  local ok, err = os.rename(temporary, MANIFEST)
-
-  if not ok then
-    -- Windows: rename 不覆盖已存在的目标文件
-    os.remove(MANIFEST)
-    ok, err = os.rename(temporary, MANIFEST)
-  end
-
-  if not ok then
-    error("Manifest write failed: " .. tostring(err))
-  end
+  local temporary = MANIFEST .. ".tmp"
+  write_file(temporary, encoded)
+  replace_file(temporary, MANIFEST)
 
   log("Manifest written: " .. MANIFEST)
 end
@@ -857,18 +929,13 @@ local function replace(img)
   -- 非 SVG 换成解析出的绝对路径，交给 pandoc 嵌入。
   local original = img.src
 
-  -- SVG：替换为 PNG 缓存路径
+  -- SVG：替换为 PNG 缓存路径（image_sources 与 images 同时登记，
+  -- 命中 image_sources 就一定有对应条目）
   local source = image_sources[original]
 
   if source then
-    local entry = images[source]
-
-    if entry then
-      img.src = entry.png
-      return img
-    end
-
-    return nil
+    img.src = images[source].png
+    return img
   end
 
   -- 非 SVG：替换为绝对路径，不做格式转换
@@ -890,7 +957,7 @@ end
 function Pandoc(doc)
   -- 主过滤器：
   --   1. 建缓存目录、读旧 Manifest；
-  --   2. 第一遍 walk 收集全部图片（SVG 算哈希/非 SVG 解析路径）；
+  --   2. 第一遍 walk 收集全部图片（非 SVG 解析路径，SVG 稍后批量算哈希）；
   --   3. 并行转换 pending，写新 Manifest；
   --   4. 第二遍 walk 替换 AST 中图片路径；
   -- 整体用 xpcall 包裹，出错时输出完整错误信息。
