@@ -1,4 +1,6 @@
-# pmw_md2word —— Markdown → Word 转换包
+# pmw_md2word
+
+> - Use **P**andoc Convert **M**arkdown to **W**ord
 
 - 用 Pandoc 把 Markdown 论文转成 Word（.docx）
 - 自动处理：交叉引用、参考文献、分页符 / 分节符
