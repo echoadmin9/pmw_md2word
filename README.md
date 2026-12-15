@@ -1,4 +1,4 @@
-# pmw_md2word
+# pmw_md2word (**P**andoc + **M**arkdown + ... = **W**ord)
 
 > - Use **P**andoc Convert **M**arkdown to **W**ord
 
