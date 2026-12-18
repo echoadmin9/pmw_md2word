@@ -5,9 +5,22 @@
 - 用 Pandoc 把 Markdown 论文转成 Word（.docx）
 - 自动处理：交叉引用、参考文献、分页符 / 分节符
 - SVG 矢量图以 Word 原生矢量格式嵌入，缩放无损
+- 输出自动排版（两个 docx 后处理插件，一个插件只做一件事）：
+  - `5_table_style.py` —— **经典三线表**（上 1.5 pt / 表头 0.75 pt /
+    下 1.5 pt，表格居中、100% 版心、单元格与段落居中、跨页重复表头保留）
+    + **1.25 倍行距**
+  - `6_symbol_font.py` —— **科学符号字体**（97 个符号码位统一
+    Times New Roman + 校对语言 en-US）
+- 插件可开关、参数可在 `MakeWord` 上配置（默认全部启用）
 - 支持 Linux / macOS / Windows
 
 > 实现细节见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+>
+> 代码结构为「入口 → 核心 → 插件」：入口文件（`pmw`、`pmw.bat`、
+> `pmw_md2word.sh`、`make_word.py`、`__main__.py`）只负责启动；
+> 核心在 `core/`（命令行 `cli.py`、流程 `make_word.py`、恢复 SVG
+> `restore_svg.py`、公共辅助 `helper.py` / `console.py`）；
+> 插件全部平铺在 `plugins/`（`1_…`～`6_…`，数字前缀即执行顺序）。
 
 ## Linux 安装与使用
 
@@ -91,12 +104,15 @@ pmw test/main.md -encoding utf-8     # 强制终端输出编码（乱码时排�
   输出结构全部相同
 - 依赖：`pandoc`、`pandoc-crossref`、`python3`；Linux 加速路径可选
   `rsvg-convert` + GNU `parallel` + `sha256sum`（选定 rsvg-convert 且
-  缺任一工具时自动改用跨平台过滤器 4_svg_cache_portable.lua，经
-  helper.py，结果一致）；`resvg` 需 `pip install resvg-py`；非 UTF-8
-  输出（如 `-encoding gbk`）需要 `iconv`；lxml 可选，自动选用
+  缺任一工具时自动改用跨平台过滤器 `plugins/4_svg_cache_portable.lua`，
+  经 `core/helper.py`，结果一致）；`resvg` 需 `pip install resvg-py`；
+  非 UTF-8 输出（如 `-encoding gbk`）需要 `iconv`；lxml 可选，自动选用
+- 与 pmw 一样，在恢复 SVG 之后依次调用同两个 docx 后处理插件
+  （`plugins/5_table_style.py`、`plugins/6_symbol_font.py`，命令行方式
+  `--no-banner`），因此两个入口的输出文档与日志逐行一致
 - 走 Linux 加速路径时第 4 个过滤器文件名不同（本流程
-  `4_svg_cache.lua`，pmw 为 `4_svg_cache_portable.lua`），耗时数值
-  自然不同；其余输出逐行一致
+  `plugins/4_svg_cache.lua`，pmw 为 `plugins/4_svg_cache_portable.lua`），
+  耗时数值自然不同；其余输出逐行一致
 
 ## macOS 安装与使用
 
@@ -188,13 +204,94 @@ SVG → PNG 转换后端（Windows 自动检测）：
 ```python
 from pmw_md2word import MakeWord
 
-MakeWord("test/main.md").convert()   # 完整流程：检查 → pandoc → 恢复 SVG
+# 默认：全部插件启用，经典三线表 1.5 / 0.75 / 1.5 pt、行距 1.25 倍
+MakeWord("test/main.md").convert()   # 检查 → pandoc → 恢复 SVG → docx 后处理插件
+
+# 插件开关（短名见下表）：列表 = 只启用列出的；映射 = 逐个指定
+MakeWord("test/main.md", plugins=["table_style"]).convert()
+MakeWord("test/main.md", plugins={"symbol_font": False}).convert()
+
+# 插件参数（MakeWord 的类属性，也是同名构造参数）：
+MakeWord(
+    "test/main.md",
+    table_top_border_pt=1.5,      # 三线表：上边框（pt）
+    table_header_border_pt=0.75,  # 三线表：表头行下边框（pt）
+    table_bottom_border_pt=1.5,   # 三线表：下边框（pt）
+    table_line_spacing=1.25,      # 三线表：单元格段落行距（倍）
+).convert()
+
+# 构造后也可以改
+mw = MakeWord("test/main.md")
+mw.set_plugin_enabled("symbol_font", False)   # 关掉某个插件（默认全部启用）
+mw.table_line_spacing = 1.5                   # 改插件参数
+mw.convert()
 ```
 
 ## 输出与缓存
 
-- 输出：`项目目录/文件名.docx`
-- 临时文件：全部位于 `项目目录/tmp/`，可随时删除
+- 输出：`项目目录/文件名.docx`（已包含三线表与符号字体的后处理结果）
+- 临时文件：全部位于 `项目目录/tmp/`（中间 docx、SVG 缓存、manifest），可随时删除
+
+## 输出文档的自动排版（插件 `5_table_style.py` + `6_symbol_font.py`）
+
+| 插件（短名） | 做什么 | 默认参数（MakeWord 属性） |
+|---|---|---|
+| `5_table_style.py`（`table_style`） | 清空边框 → 经典三线表；表格居中、100% 版心、单元格垂直居中、段落居中；跨页重复表头保留 | `table_top_border_pt=1.5`、`table_header_border_pt=0.75`、`table_bottom_border_pt=1.5`、`table_line_spacing=1.25`（倍数，`line=300`/`lineRule=auto`） |
+| `6_symbol_font.py`（`symbol_font`） | 97 个符号码位（希腊字母、数学 / 单位 / 箭头 / 文献标注）所在 run → Times New Roman + 校对语言 en-US | 清单见 `SYMBOLS`（改 `plugins/6_symbol_font.py` 顶部即可增删） |
+
+- 处理范围：仅正文主文档 `word/document.xml`（页眉 / 页脚 / 脚注 / 公式不动）
+- 任一边框给 `0` 表示该线不画；`table_line_spacing` 为正数（倍数）
+- 启动信息块里会有 `[PLUGIN  ]` 行，逐个插件标明启用 / 未启用（排在警告之后）：
+
+```
+[PLUGIN  ] fix_etal      : 启用
+[PLUGIN  ] breaks        : 启用
+[PLUGIN  ] replace_nbsp  : 启用
+[PLUGIN  ] svg_cache     : 启用
+[PLUGIN  ] table_style   : 启用
+[PLUGIN  ] symbol_font   : 启用
+```
+
+- 步骤 ③④ 的日志用相对包根目录的路径，并逐项给出位置；每个步骤 / 插件
+  独占一块输出，块首一条 88 字符分隔线（与 Lua 插件同一风格）：
+
+```
+────────────────────────────────────────────────────────────────────────────────────────
+[FILTER  ] core/restore_svg.py 开始处理
+...
+[DONE    ] DOCX 已生成: 项目目录/文件名.docx
+────────────────────────────────────────────────────────────────────────────────────────
+[FILTER  ] plugins/5_table_style.py 开始处理
+[TABLE   ] 第 1 个表格：3 行 × 2 列（第 57 段之后）
+[DONE    ] 三线表：共 1 个表格（上 1.5 pt / 表头 0.75 pt / 下 1.5 pt，行距 1.25 倍）
+────────────────────────────────────────────────────────────────────────────────────────
+[FILTER  ] plugins/6_symbol_font.py 开始处理
+[SYMBOL  ] ×：第 18 段第 9 列
+[SYMBOL  ] Δ：第 23 段第 4 列
+[DONE    ] 符号字体：共 6 个符号（Times New Roman + en-US）
+────────────────────────────────────────────────────────────────────────────────────────
+[DONE    ] all done!
+────────────────────────────────────────────────────────────────────────────────────────
+```
+
+  - `[TABLE]`：每处理一个表格一行，给出行 × 列与「第 N 段之后」
+    （Word 里表格不属于某个段落，用它表示表格在正文里的位置）；
+  - `[SYMBOL]`：每处理一个符号一行，段号 = 全文第几段（含表格单元格内的
+    段落），列号 = 该段可见文本里的第几个字符；
+  - 块首分隔线由步骤/插件自己打印，块尾分隔线则由下一步（或收尾的
+    `[DONE] all done!` 块）提供，因此任意两行之间不会出现相邻重复的分隔线。
+
+- 插件短名与开关：`fix_etal` / `breaks` / `replace_nbsp` / `svg_cache` /
+  `table_style` / `symbol_font`；`MakeWord(..., plugins=...)` 见上文
+  “Python 接口”。关闭 `svg_cache` 时步骤 ③ 的恢复 SVG 会一并跳过
+  （manifest 由该插件生成）。
+- 自检（各一个，全部在临时目录里跑）：
+
+```sh
+python3 tests/table_style_selftest.py
+python3 tests/symbol_font_selftest.py
+python3 tests/makeword_plugin_selftest.py
+```
 
 ## 全部入口一览
 
@@ -206,27 +303,38 @@ MakeWord("test/main.md").convert()   # 完整流程：检查 → pandoc → 恢�
 ```
 
 `pmw`（Linux / macOS）与 `pmw.bat`（Windows）都只是启动包装：最终执行的
-都是 Python 包中的 `make_word.py`（pip 安装的 `pmw` 命令指向同一入口
+都是包根的入口脚本 `make_word.py`（pip 安装的 `pmw` 命令指向同一入口
 `pmw_md2word.make_word:main`；`pmw.bat` 在 `python` 不可用时回退 `py -3`）。
-转换逻辑只有一份，两个包装本身不包含转换实现。`pmw_md2word.sh` 则是
-独立的 Shell 原流程（Linux 专用），用于免 pip 安装场景。
+全部入口只做启动，不含任何转换逻辑：
+
+```
+入口（pmw / pmw.bat / pmw_md2word.sh / make_word.py / __main__.py）
+  → 核心（core/cli.py 命令行 → core/make_word.py 流程 → core/restore_svg.py）
+  → 插件（plugins/1..4_*.lua 的 Lua 过滤器、plugins/5_table_style.py、
+          plugins/6_symbol_font.py）
+```
+
+`pmw_md2word.sh` 是独立的 Shell 原流程（Linux 专用，用于免 pip 安装场景）：
+它自己编排 pandoc，但 SVG 恢复与两个 docx 后处理插件调用的是核心与插件的
+同一份实现（`core/restore_svg.py`、`plugins/5_table_style.py`、
+`plugins/6_symbol_font.py`）。
 
 ### Linux
 
 | 入口 | 前置条件 | 说明 |
 |---|---|---|
-| `pmw` | `pip install .`，或把包目录加入 `PATH` | 推荐入口；调用 `make_word.py` |
+| `pmw` | `pip install .`，或把包目录加入 `PATH` | 推荐入口；入口脚本 → `core/cli.py` |
 | `./pmw_md2word.sh` | 脚本可执行；`pandoc`、`pandoc-crossref`、`python3` | 免 pip 安装的原流程；可选 Linux 加速工具 |
 | `python -m pmw_md2word` | 包已安装，或在包目录的上级目录运行 | 与 `pmw` 等价 |
-| `python make_word.py` | 在包目录下运行，或使用脚本绝对路径 | 与 `pmw` 等价 |
+| `python make_word.py` | 在包目录下运行，或使用脚本绝对路径 | 与 `pmw` 等价（同一入口脚本） |
 
 ### macOS
 
 | 入口 | 前置条件 | 说明 |
 |---|---|---|
-| `pmw` | `pip install .`，或把包目录加入 `PATH` | 推荐入口；调用 `make_word.py` |
+| `pmw` | `pip install .`，或把包目录加入 `PATH` | 推荐入口；入口脚本 → `core/cli.py` |
 | `python -m pmw_md2word` | 包已安装，或在包目录的上级目录运行 | 与 `pmw` 等价 |
-| `python make_word.py` | 在包目录下运行，或使用脚本绝对路径 | 与 `pmw` 等价 |
+| `python make_word.py` | 在包目录下运行，或使用脚本绝对路径 | 与 `pmw` 等价（同一入口脚本） |
 
 `pmw_md2word.sh` 依赖 GNU 工具（如 `realpath -m`），仅作为 Linux 原流程提供。
 
@@ -234,10 +342,10 @@ MakeWord("test/main.md").convert()   # 完整流程：检查 → pandoc → 恢�
 
 | 入口 | 前置条件 | 说明 |
 |---|---|---|
-| `pmw.bat` | `pip install .`（推荐），或把包目录加入 `PATH`；与 `pip` 使用同一 Python | 推荐入口；调用 `make_word.py` |
+| `pmw.bat` | `pip install .`（推荐），或把包目录加入 `PATH`；与 `pip` 使用同一 Python | 推荐入口；入口脚本 → `core/cli.py` |
 | `pmw`（pip 生成的 `pmw.exe`） | `pip install .` | 与 `pmw.bat` 等价（同一 `pmw_md2word.make_word:main`） |
 | `python -m pmw_md2word` | 包已安装，或在包目录的上级目录运行 | 与 `pmw.bat` 等价 |
-| `python make_word.py` | 在包目录下运行，或使用脚本绝对路径 | 与 `pmw.bat` 等价 |
+| `python make_word.py` | 在包目录下运行，或使用脚本绝对路径 | 与 `pmw.bat` 等价（同一入口脚本） |
 
 Windows 上包内的 `pmw` 是 bash 脚本，不能直接运行；请用 `pmw.bat`，
 或 pip 安装后生成的 `pmw.exe`。代码内调用见上方

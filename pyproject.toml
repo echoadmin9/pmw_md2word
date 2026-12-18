@@ -5,29 +5,36 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pmw-md2word"
 version = "1.0.0"
-description = "跨平台 Markdown → Word 转换（pandoc + Lua 过滤器 + SVG 矢量恢复）"
+description = "跨平台 Markdown → Word 转换（pandoc + Lua 插件 + docx 后处理插件 + SVG 矢量恢复）"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     # SVG → PNG 转换后端。resvg-py 的 wheel 自带渲染引擎（resvg），
     # Windows/macOS/Linux 都无需系统运行库，是默认后端
     "resvg-py==0.5.0",
-    # XML 处理。restore_svg.py 优先使用 lxml（解析更快）；
-    # 未安装时自动回退纯标准库实现，输出等价
+    # XML 处理。core/restore_svg.py 与 plugins/docx_common.py 优先使用
+    # lxml（解析更快）；未安装时自动回退纯标准库实现，输出等价
     "lxml==6.2.1",
 ]
 
 [project.scripts]
+# 入口脚本只做启动：pmw_md2word 包根的 make_word.py → core/cli.py → core/make_word.py
 pmw = "pmw_md2word.make_word:main"
 
 [tool.setuptools]
 # 项目根目录本身就是包目录，映射包 pmw_md2word 到 "."
+# 结构：入口（包根 *.py / pmw / pmw.bat / pmw_md2word.sh）
+#       → 核心（core/）→ 插件（plugins/，数字前缀即执行顺序）
 package-dir = {"pmw_md2word" = "."}
-packages = ["pmw_md2word"]
+packages = [
+    "pmw_md2word",
+    "pmw_md2word.core",
+    "pmw_md2word.plugins",
+]
 
 [tool.setuptools.package-data]
 pmw_md2word = [
-    "*.lua",
+    "plugins/*.lua",
     "*.csl",
     "*.yaml",
     "*.docx",

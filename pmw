@@ -6,7 +6,10 @@
 #   export PATH="<包目录>:$PATH"
 #   pmw [项目目录/文件名.md]
 #
-# 与 pip install 生成的 pmw 命令行为一致（均调用 make_word.py）。
+# 本文件只是入口：定位解释器并把参数原样转交给包内的入口脚本
+# make_word.py → core/cli.py（命令行）→ core/make_word.py（流程）
+# → plugins/（1..4_*.lua、5_table_style.py、6_symbol_font.py）。
+# 与 pip install 生成的 pmw 命令走同一条链路，行为一致。
 # ============================================================
 set -euo pipefail
 
@@ -26,6 +29,7 @@ if ! command -v "$PYTHON_BIN" > /dev/null 2>&1; then
     PYTHON_BIN="python"
 fi
 
-# exec 直接替换当前进程，并把全部参数原样传给 make_word.py；
+# exec 直接替换当前进程，并把全部参数原样传给入口脚本 make_word.py
+# （入口 → 核心 core/cli.py → 插件 plugins/）；
 # 返回值即转换结果，供调用方判断成功与否
 exec "$PYTHON_BIN" "$PACKAGE_DIR/make_word.py" "$@"

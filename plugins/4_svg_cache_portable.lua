@@ -1,14 +1,14 @@
 -- ============================================================
 -- 4_svg_cache_portable.lua
 --
--- 跨平台版 Pandoc SVG → PNG 并行缓存过滤器（供 pmw / pmw.bat / make_word.py
+-- 跨平台版 Pandoc SVG → PNG 并行缓存过滤器（供 pmw / pmw.bat / core/make_word.py
 -- 使用；pmw_md2word.sh 走跨平台回退路径时同样使用）
 --
 -- 与 4_svg_cache.lua 逻辑一致，仅把 Linux 专用命令替换为对
--- Python 辅助程序 helper.py 的调用（跨平台）：
+-- Python 辅助程序 core/helper.py 的调用（跨平台）：
 --   sha256sum / rsvg-convert / GNU parallel
---     → helper.py sha256 <文件>
---     → helper.py parallel <任务文件>
+--     → core/helper.py sha256 <文件>
+--     → core/helper.py parallel <任务文件>
 --
 -- Windows UTF-8 路径说明：Lua 原生 io.open/io.popen/os.execute
 -- 按 ANSI 代码页解释路径，中文文件名（如 LTG-元素周期表.svg）
@@ -16,18 +16,18 @@
 --   - 存在性检查用 pandoc.system.list_directory（Haskell 实现）；
 --   - 文件读写/改名用 pandoc.system.read_file/write_file/rename/remove
 --     （pandoc ≥ 3.7.1；旧版回退 io.open，中文路径受限）；
---   - helper.py 调用统一走 pandoc.pipe（宽字符 API 创建进程，
+--   - core/helper.py 调用统一走 pandoc.pipe（宽字符 API 创建进程，
 --     UTF-8 安全，且不再受 cmd 8K 命令长度限制）。
 --
--- 需要的环境变量（由 pmw / pmw.bat / make_word.py 设置；
+-- 需要的环境变量（由 pmw / pmw.bat / core/make_word.py 设置；
 -- pmw_md2word.sh 退到跨平台过滤器时同样会设置）：
 --   SVG_PROJECT_NAME  项目目录名
 --   SVG_MD_BASENAME   Markdown 文件名（不含扩展名）
 --   SVG_PYTHON        Python 解释器路径
---   SVG_HELPER        helper.py 路径
---   SVG_BACKEND       可选，由 make_word.py / pmw_md2word.sh 选定的转换后端
---                     （rsvg-convert / resvg），helper.py 据此转换；
---                     未设置时 helper.py 按平台默认顺序自动选择
+--   SVG_HELPER        core/helper.py 路径
+--   SVG_BACKEND       可选，由 core/make_word.py / pmw_md2word.sh 选定的转换后端
+--                     （rsvg-convert / resvg），core/helper.py 据此转换；
+--                     未设置时 core/helper.py 按平台默认顺序自动选择
 --   SVG_DPI / SVG_JOBS  可选，默认 300 / 256；小于 1 的非法值回退默认
 --
 -- Manifest 与任务文件：
@@ -40,7 +40,7 @@
 --   3. 相对于工作目录的路径（仅非 SVG）
 --   4. 旧项目名映射
 --
--- SVG：转换为 PNG 并写入 Manifest，由 restore_svg.py 恢复矢量图。
+-- SVG：转换为 PNG 并写入 Manifest，由 core/restore_svg.py 恢复矢量图。
 -- 非 SVG（png/jpg/gif 等）：不转换，只把路径改写为可被 Pandoc
 -- 找到的绝对路径。
 -- 远程链接与 data: URI：保持原样。
@@ -267,7 +267,7 @@ if JOBS < 1 then
   JOBS = 256
 end
 
--- Python 辅助程序（由 pmw / pmw.bat / make_word.py 通过环境变量传入）
+-- Python 辅助程序（由 pmw / pmw.bat / core/make_word.py 通过环境变量传入）
 local PYTHON = os.getenv("SVG_PYTHON")
 local HELPER = os.getenv("SVG_HELPER")
 
@@ -294,8 +294,12 @@ local png_sources = {}     -- 缓存 PNG 路径 → source（检测路径冲突�
 
 -- pandoc 的 package.path 不含过滤器所在目录，先注册脚本目录，
 -- 才能 require 到同目录的 pmw_common.lua。
-local script_dir = PANDOC_SCRIPT_FILE
-  and PANDOC_SCRIPT_FILE:match("^(.*)/[^/]*$") or "."
+-- PANDOC_SCRIPT_FILE 在 Windows 上是反斜杠路径，UNC 时还是
+-- \\?\UNC\server\share\… 这种扩展形式：先统一成 /、去掉 \\?\ 前缀，
+-- 再取目录，否则 require("pmw_common") 在 Windows 上会找不到
+local script_path = (PANDOC_SCRIPT_FILE or ""):gsub("\\", "/")
+script_path = script_path:gsub("^//%?/UNC/", "//"):gsub("^//%?/", "")
+local script_dir = script_path:match("^(.*)/[^/]*$") or "."
 package.path = script_dir .. "/?.lua;" .. package.path
 local L = require("pmw_common")
 
@@ -316,7 +320,7 @@ local function log_error(message)   log_impl(C.red,    "ERROR",   message) end
 -- 工具函数
 -- ============================================================
 
--- 调用 helper.py：经 pandoc.pipe（Haskell 侧实现），进程创建走宽字符 API，
+-- 调用 core/helper.py：经 pandoc.pipe（Haskell 侧实现），进程创建走宽字符 API，
 -- 参数与 stdin/stdout 均为 UTF-8 数据，不受 Windows ANSI 代码页影响；
 -- io.popen/os.execute 则会按 ANSI 解释中文路径导致乱码，不可用于含
 -- 中文文件名的场景。失败时 pandoc.pipe 抛出 {command, error_code, output}。
@@ -335,10 +339,10 @@ local function pipe_helper(args, input)
         message = message .. ":\n" .. stderr_text
       end
 
-      error("helper.py 调用失败: " .. message)
+      error("core/helper.py 调用失败: " .. message)
     end
 
-    error("helper.py 调用失败: " .. tostring(detail))
+    error("core/helper.py 调用失败: " .. tostring(detail))
   end
 
   return output
@@ -501,11 +505,11 @@ end
 
 
 -- ============================================================
--- SHA-256（经 helper.py，批量计算）
+-- SHA-256（经 core/helper.py，批量计算）
 -- ============================================================
 
 local function sha256_many(paths)
-  -- 一次 helper.py sha256 调用批量计算多个文件的 SHA-256，
+  -- 一次 core/helper.py sha256 调用批量计算多个文件的 SHA-256，
   -- 返回 { [path] = 64 位小写十六进制摘要 }；空列表直接返回空表。
   -- 必须批量：逐文件调用会让每次缓存校验启动几十个 Python 子进程
   -- （Python 冷启动 ~50-100ms），大项目缓存命中时白白多花数秒。
@@ -524,7 +528,7 @@ local function sha256_many(paths)
 
   local output = pipe_helper(args)
 
-  -- helper.py 输出格式：每行 "摘要<TAB>路径"（路径可含空格）。
+  -- core/helper.py 输出格式：每行 "摘要<TAB>路径"（路径可含空格）。
   -- 按行解析、只在第一个 TAB 处切分，路径里即使含 TAB 也不会错位。
   for line in output:gmatch("[^\r\n]+") do
     local digest, path = line:match("^([0-9a-fA-F]+)\t(.*)$")
@@ -712,9 +716,9 @@ end
 
 local function cache_valid(entry)
   -- 判断缓存 PNG 是否有效：上次 Manifest 中哈希/路径/dpi/版本一致 +
-  -- PNG 内容哈希一致（哈希由 helper.py 批量计算，读不出/残缺的
+  -- PNG 内容哈希一致（哈希由 core/helper.py 批量计算，读不出/残缺的
   -- PNG 必然哈希缺失或不一致，无需再单独做魔数校验；
-  -- 转换输出的有效性由 helper.py 写盘前校验）。
+  -- 转换输出的有效性由 core/helper.py 写盘前校验）。
   local source = entry.svg
   local png = entry.png
   local digest = entry.sha256
@@ -831,12 +835,12 @@ end
 
 
 -- ============================================================
--- 并行转换（经 helper.py）
+-- 并行转换（经 core/helper.py）
 -- ============================================================
 
 local function convert_pending()
   -- 把 pending 任务写成 JSON Lines 任务文件，
-  -- 交给 helper.py parallel 子命令并行转换（跨平台）。
+  -- 交给 core/helper.py parallel 子命令并行转换（跨平台）。
   local jobs = {}
 
   for source, png in pairs(pending) do
@@ -881,7 +885,7 @@ end
 
 local function write_manifest()
   -- 写出本次转换的 Manifest（先写 .tmp 再 rename，保证内容完整）；
-  -- 供 restore_svg.py 恢复 SVG 矢量图。
+  -- 供 core/restore_svg.py 恢复 SVG 矢量图。
   -- 转换后 pending 的 PNG 内容已变化，需重新批量计算其哈希；
   -- 缓存命中时 pending 为空，不会产生额外进程。
   local changed = {}
@@ -1000,7 +1004,7 @@ function Pandoc(doc)
       " resolved, " .. tostring(raster_missing) .. " missing"
     )
 
-    -- 批量计算哈希（一次 helper.py 进程算完所有文件），
+    -- 批量计算哈希（一次 core/helper.py 进程算完所有文件），
     -- 再逐条判断缓存有效性：缓存失效的加入 pending 待转换。
     local hash_targets = {}
 

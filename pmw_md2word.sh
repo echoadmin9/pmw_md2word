@@ -3,15 +3,23 @@
 # pmw_md2word.sh
 #
 # 介绍:
-#   使用 Pandoc 将 Markdown 论文转换为 Word 文档:
-#     1. Pandoc 转换 Markdown，依次执行 pandoc-crossref → citeproc → 4 个 Lua 过滤器，
-#        其中 SVG 缓存过滤器把 SVG 并行转为 PNG 并缓存，输出 *_intermediate.docx。
-#     2. restore_svg.py 根据 manifest 把中间文件里的 PNG 还原为 SVG，输出最终 docx。
-#   运行前会检查所有需要的命令和文件，缺失时一次性列出并退出。
+#   使用 Pandoc 将 Markdown 论文转换为 Word 文档（本脚本是 Linux 原流程入口）:
+#     ① 检查：外部命令与全部文件（核心脚本 + 启用的插件），缺失一次性列出并退出。
+#     ② Pandoc 转换 Markdown，依次执行 pandoc-crossref → citeproc → 4 个 Lua 插件
+#        （plugins/1..4_*.lua），其中 SVG 缓存插件把 SVG 并行转为 PNG 并缓存，
+#        输出 *_intermediate.docx。
+#     ③ core/restore_svg.py 根据 manifest 把中间文件里的 PNG 还原为 SVG。
+#     ④ plugins/5_table_style.py（经典三线表 + 1.25 倍行距）与
+#        plugins/6_symbol_font.py（科学符号字体）依次对输出 docx 做后处理，
+#        每处理一个表格 / 一个符号就输出一行 [TABLE] / [SYMBOL] 位置信息。
 #
-#   本脚本与 pmw / pmw.bat（make_word.py）行为一致：参数、路径规则、
-#   资源回退、SVG 后端选择、输出编码与日志格式均相同；区别仅在
-#   Linux 上优先使用 rsvg-convert + GNU parallel 的原流程加速。
+#   结构与 pmw / pmw.bat 相同：入口（本脚本）→ 核心（core/）→ 插件（plugins/）。
+#   入口只负责启动与排版流程；步骤 ③④ 与 Python 流程调用的是同一份实现。
+#
+#   本脚本与 pmw / pmw.bat（core/cli.py → core/make_word.py）行为一致：参数、
+#   路径规则、资源回退、SVG 后端选择、输出编码与日志格式均相同（含 [PLUGIN]
+#   行、步骤 ③④ 的 [FILTER]/[TABLE]/[SYMBOL]/[DONE] 行）；区别仅在 Linux 上
+#   优先使用 rsvg-convert + GNU parallel 的原流程加速。
 #
 # 用法:
 #   ./pmw_md2word.sh [选项] [项目目录/文件名.md]
@@ -45,12 +53,13 @@
 # 说明:
 #   - 输入可以是相对当前目录的路径，也可以是绝对路径；
 #     包内示例 dir_pmw_test/test.md 在任意目录下运行都可直接使用。
-#   - 最终输出:   项目目录/文件名.docx（始终与输入 Markdown 同目录）
+#   - 最终输出:   项目目录/文件名.docx（始终与输入 Markdown 同目录，
+#                 已含三线表与符号字体的后处理结果）
 #   - 缓存文件:   项目目录/tmp/文件名_intermediate.docx、项目目录/tmp/文件名_manifest.json
 #   - .bib 优先使用项目目录下的文件，不存在时回退到 dir_pmw_test/ 下的同名文件。
-#   - SVG 缓存通常使用 Linux 版 4_svg_cache.lua（rsvg-convert + GNU parallel +
-#     sha256sum）；缺少这些工具或选择 resvg 时，自动改用跨平台版
-#     4_svg_cache_portable.lua（经 helper.py），结果一致。
+#   - SVG 缓存通常使用 Linux 版 plugins/4_svg_cache.lua（rsvg-convert +
+#     GNU parallel + sha256sum）；缺少这些工具或选择 resvg 时，自动改用跨平台版
+#     plugins/4_svg_cache_portable.lua（经 core/helper.py），结果一致。
 #
 # 依赖:
 #   pandoc、pandoc-crossref、python3
@@ -62,7 +71,7 @@ set -euo pipefail
 
 # 脚本目录（包根目录）与调用时的工作目录：
 # 资源默认在包目录中查找；命令行相对路径以调用时的当前目录为基准，
-# 与 make_word.py 的“相对路径相对当前目录”完全一致。
+# 与 core/make_word.py 的“相对路径相对当前目录”完全一致。
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 INVOCATION_DIR="$(pwd -P)"
 
@@ -70,7 +79,7 @@ INVOCATION_DIR="$(pwd -P)"
 # 输出编码与终端配色
 #
 # 编码在参数解析后确定；这里先初始化，保证解析阶段出错也能正常输出。
-# 颜色只在对应流是终端时启用（与 make_word.py 的 isatty 判定一致），
+# 颜色只在对应流是终端时启用（与 core/helper.py 的 isatty 判定一致），
 # 重定向到文件/管道时输出纯文本，避免日志中出现 ANSI 转义序列。
 # ------------------------------------------------------------
 ICONV_TARGET=""
@@ -78,7 +87,7 @@ OUTPUT_ENCODING="utf-8"
 ENCODING_NOTE="环境：Linux/macOS"
 
 if [[ -t 1 ]]; then
-    # 与 make_word.py 的 C.PURPLE + C.BOLD 顺序一致（先颜色、后加粗），
+    # 与 core/console.py 的 C.PURPLE + C.BOLD 顺序一致（先颜色、后加粗），
     # 保证两入口在终端下的转义字节完全相同
     OUT_INFO=$'\033[38;2;139;32;138m\033[1m'    # 紫色加粗标签（#8B208A）
     OUT_MSG=$'\033[38;2;139;32;138m'
@@ -90,7 +99,7 @@ else
 fi
 
 if [[ -t 2 ]]; then
-    # 与 make_word.py 一致：错误先加粗、后红色；
+    # 与 core/console.py 一致：错误先加粗、后红色；
     # 警告复用启动信息的紫色配色（见 print_warn）
     ERR_INFO=$'\033[1m\033[38;2;189;0;38m'      # 红色加粗标签（#BD0026）
     ERR_MSG=$'\033[38;2;189;0;38m'
@@ -137,22 +146,31 @@ FALLBACK_BIBLIOGRAPHY_DIR="dir_pmw_test"
 CSL_STYLE_FILENAME="ref.csl"
 REFERENCE_DOC_FILENAME="ref.docx"
 METADATA_FILENAME="ref.yaml"
-RESTORE_SVG_SCRIPT_FILENAME="restore_svg.py"
-HELPER_FILENAME="helper.py"
+# 核心脚本与插件（相对包根目录；与 core/make_word.py 的常量、
+# plugins/__init__.py 的插件清单保持一致）
+CORE_DIR="$SCRIPT_DIR/core"
 
-# 前 3 个 Lua 过滤器固定；第 4 个按 SVG 后端与可用工具选择：
-#   rsvg-convert + GNU parallel + sha256sum 可用 → 4_svg_cache.lua
-#   否则                                     → 4_svg_cache_portable.lua
+RESTORE_SVG_SCRIPT_FILENAME="core/restore_svg.py"
+HELPER_FILENAME="core/helper.py"
+
+# 插件（全部平铺在 plugins/ 下，数字前缀即执行顺序；与 plugins/__init__.py 一致）
+TABLE_STYLE_PLUGIN_FILENAME="plugins/5_table_style.py"
+SYMBOL_FONT_PLUGIN_FILENAME="plugins/6_symbol_font.py"
+LUA_COMMON_FILENAME="plugins/pmw_common.lua"
+
+# 前 3 个 Lua 插件固定；第 4 个按 SVG 后端与可用工具选择：
+#   rsvg-convert + GNU parallel + sha256sum 可用 → plugins/4_svg_cache.lua
+#   否则                                        → plugins/4_svg_cache_portable.lua
 LUA_FILTER_FILENAMES=(
-    "1_fix_etal.lua"
-    "2_breaks.lua"
-    "3_replace_nbsp.lua"
+    "plugins/1_fix_etal.lua"
+    "plugins/2_breaks.lua"
+    "plugins/3_replace_nbsp.lua"
 )
-SVG_FILTER_LINUX="4_svg_cache.lua"
-SVG_FILTER_PORTABLE="4_svg_cache_portable.lua"
+SVG_FILTER_LINUX="plugins/4_svg_cache.lua"
+SVG_FILTER_PORTABLE="plugins/4_svg_cache_portable.lua"
 
-# 与 make_word.py 的 check() 一致：检查 pandoc、pandoc-crossref；
-# python3 用于 SVG 后端探测与 restore_svg.py，也在此一并检查。
+# 与 core/make_word.py 的 check() 一致：检查 pandoc、pandoc-crossref；
+# python3 用于 SVG 后端探测、restore_svg 与 docx 后处理插件，也在此一并检查。
 # 非 UTF-8 输出时还会追加 iconv（见编码协商部分）。
 REQUIRED_COMMANDS=(
     "pandoc"
@@ -162,7 +180,7 @@ REQUIRED_COMMANDS=(
 
 
 # ------------------------------------------------------------
-# 日志函数: 统一格式与配色（与 make_word.py 完全一致）
+# 日志函数: 统一格式与配色（与 core/console.py 完全一致）
 # ------------------------------------------------------------
 print_error() {
     printf '%s[%-8s]%s %s%s%s\n' \
@@ -174,7 +192,7 @@ print_error_item() {
 }
 print_warn() {
     # 警告与启动信息同走 stdout、同用紫色：即使调用方分开捕获
-    # stdout/stderr，警告也始终排在信息块最后（与 make_word.py 一致）
+    # stdout/stderr，警告也始终排在信息块最后（与 core/make_word.py 一致）
     print_info "WARNING" "$1"
 }
 # 包装层的启动/结束信息、警告与分割线统一紫色（#8B208A），错误统一红色（#BD0026）；
@@ -201,7 +219,7 @@ format_option() {
 }
 
 # 启动阶段的警告先收集，等资源行全部打印完再统一输出
-# （与 make_word.py 的 _warnings 行为一致，保证两入口输出顺序相同）
+# （与 core/make_word.py 的 _warnings 行为一致，保证两入口输出顺序相同）
 WARNINGS=()
 add_warning() {
     WARNINGS+=("$1")
@@ -233,7 +251,7 @@ exit_if_missing() {
 }
 
 # 缺失文件列表的显示路径：能相对包目录表示时显示相对路径，否则显示原路径
-# （与 make_word.py 的 _display_path 一致：以 .. 开头的相对结果仍用原路径）
+# （与 core/make_word.py 的 _display_path 一致：以 .. 开头的相对结果仍用原路径）
 display_path() {
     local path="$1" relative=""
     if command -v realpath > /dev/null 2>&1; then
@@ -260,7 +278,7 @@ display_path() {
 # ------------------------------------------------------------
 # 参数解析: 选项与位置参数顺序不限
 # 所有选项均需后跟非空取值；-input/-i 与位置参数二选一；
-# 未知选项与多余位置参数报错退出。错误信息与 make_word.py 相同。
+# 未知选项与多余位置参数报错退出。错误信息与 core/cli.py 相同。
 # ------------------------------------------------------------
 MARKDOWN_INPUT=""
 MARKDOWN_INPUT_SET=0
@@ -329,12 +347,13 @@ case "$SVG_OVERRIDE" in
 esac
 
 # ------------------------------------------------------------
-# 输出编码: 优先级与 make_word.py 一致
+# 输出编码: 优先级与 core/cli.py + core/helper.py 一致
 #   -encoding > PMW_ENCODING > PYTHONIOENCODING > 自动（Linux 为 utf-8）
 # 规范化委托 helper.normalize_encoding（与 Python 的 codecs.lookup 完全
 # 一致，如 cp936 → gbk）；python3/helper 不可用时回退到内置别名表。
 # 非 UTF-8 时用 iconv 转码本脚本与 pandoc 的 UTF-8 输出，
-# restore_svg.py 则由导出的 PMW_ENCODING 直接输出目标编码。
+# core/restore_svg.py 与 plugins/5_table_style.py、6_symbol_font.py 则由导出的
+# PMW_ENCODING 直接输出目标编码。
 # ------------------------------------------------------------
 normalize_output_encoding() {
     local value="$1" result=""
@@ -350,7 +369,7 @@ name = helper.normalize_encoding(sys.argv[2])
 if name is None:
     sys.exit(1)
 sys.stdout.write(name)
-' "$SCRIPT_DIR" "$value" 2>/dev/null)" || return 1
+' "$CORE_DIR" "$value" 2>/dev/null)" || return 1
         [[ -n "$result" ]] || return 1
         printf '%s' "$result"
         return 0
@@ -391,7 +410,7 @@ else
     ENCODING_NOTE="环境：Linux/macOS"
 fi
 
-# restore_svg.py 按 PMW_ENCODING 输出；本脚本的日志与 pandoc 输出交给 iconv
+# 步骤 2/3 的 python 脚本按 PMW_ENCODING 输出；本脚本的日志与 pandoc 输出交给 iconv
 export PMW_ENCODING="$OUTPUT_ENCODING"
 if [[ "$OUTPUT_ENCODING" == "utf-8" ]]; then
     ICONV_TARGET=""
@@ -403,7 +422,7 @@ fi
 
 
 # ------------------------------------------------------------
-# 输入路径: 与 make_word.py 的 _normalize_input 一致
+# 输入路径: 与 core/make_word.py 的 _normalize_input 一致
 #   - 绝对路径直接使用（项目目录 = 文件所在目录）；
 #   - 相对路径相对当前目录，只检查该文件是否存在；
 #   - 包内示例 dir_pmw_test/test.md 在任意目录下均使用包内文件；
@@ -463,7 +482,7 @@ else
     MARKDOWN_BASENAME="${MARKDOWN_FILENAME%.*}"
 fi
 
-# Pandoc 的工作目录 = 项目目录的父目录（与 make_word.py 相同），
+# Pandoc 的工作目录 = 项目目录的父目录（与 core/make_word.py 相同），
 # Lua 过滤器据此用“项目名/相对路径”定位缓存与图片。
 PROJECT_PARENT="${PROJECT_DIR%/*}"
 [[ -n "$PROJECT_PARENT" ]] || PROJECT_PARENT="/"
@@ -500,7 +519,7 @@ SVG_MANIFEST_PATH="$CACHE_DIR/$SVG_MANIFEST_FILENAME"
 
 
 # ------------------------------------------------------------
-# 资源路径: 与 make_word.py 的解析规则一致
+# 资源路径: 与 core/make_word.py 的解析规则一致
 #   -bib/-csl/-yaml/-docx 指定时：相对路径相对当前目录，绝对路径直接使用
 #   未指定时：项目目录同名文件优先，缺失回退包目录
 # ------------------------------------------------------------
@@ -553,8 +572,8 @@ fi
 
 
 # ------------------------------------------------------------
-# 编码 / 解释器信息: 与 make_word.py 相同的选项行与说明
-# 总耗时起点与 make_word.py 一样，在打印启动信息之前开始计时。
+# 编码 / 解释器信息: 与 core/make_word.py 相同的选项行与说明
+# 总耗时起点与 core/make_word.py 一样，在打印启动信息之前开始计时。
 # ------------------------------------------------------------
 START_NS="$(date +%s%N)"
 
@@ -588,7 +607,7 @@ exit_if_missing "缺少以下命令，请先安装:" "${MISSING_COMMANDS[@]}"
 # 否则项目目录优先，缺失时回退 dir_pmw_test/ 下的同名文件。
 # 回退文件存在则记录警告（信息块末尾统一输出）；两个都不存在时
 # 列出两个候选路径并退出。
-# 检查顺序与 make_word.py 的 check() 一致。
+# 检查顺序与 core/make_word.py 的 check() 一致。
 # ------------------------------------------------------------
 if [[ "$BIB_FROM_CLI" -eq 1 ]]; then
     if [[ ! -f "$BIBLIOGRAPHY_PATH" ]]; then
@@ -609,7 +628,8 @@ fi
 
 # ------------------------------------------------------------
 # 文件检查: 缺失的文件一次性列出并退出
-# 列表与 make_word.py 完全一致（含 helper.py 与跨平台版 SVG 过滤器）
+# 列表与 core/make_word.py 的 check() 完全一致（含核心辅助、Lua 公共模块、
+# 跨平台版 SVG 插件与两个 docx 后处理插件）
 # ------------------------------------------------------------
 REQUIRED_FILES=(
     "$MARKDOWN_PATH"
@@ -626,6 +646,9 @@ for LUA_FILTER_NAME in "${LUA_FILTER_FILENAMES[@]}"; do
 done
 
 REQUIRED_FILES+=("$SCRIPT_DIR/$SVG_FILTER_PORTABLE")
+REQUIRED_FILES+=("$SCRIPT_DIR/$LUA_COMMON_FILENAME")
+REQUIRED_FILES+=("$SCRIPT_DIR/$TABLE_STYLE_PLUGIN_FILENAME")
+REQUIRED_FILES+=("$SCRIPT_DIR/$SYMBOL_FONT_PLUGIN_FILENAME")
 
 MISSING_FILES=()
 
@@ -643,7 +666,7 @@ print_info "YAML" "$(format_option "-yaml" "$METADATA_PATH")"
 print_info "DOCX" "$(format_option "-docx" "$REFERENCE_DOC_PATH")"
 
 # ------------------------------------------------------------
-# SVG 后端: 与 helper.py 的 resolve_backend 一致
+# SVG 后端: 与 core/helper.py 的 resolve_backend 一致
 #   - 指定：必须可用，否则给出与 Python 相同的安装提示；
 #   - 未指定：Linux 按 rsvg-convert → resvg，其他系统只有 resvg；
 #   - 全部不可用：与 Python 一样只警告，转换阶段再由过滤器报错。
@@ -720,8 +743,8 @@ else
     done
 fi
 
-# 第 4 个过滤器：rsvg-convert 且 Linux 工具链齐全时用 4_svg_cache.lua，
-# 否则用跨平台版 4_svg_cache_portable.lua（经 helper.py，结果一致）。
+# 第 4 个过滤器：rsvg-convert 且 Linux 工具链齐全时用 plugins/4_svg_cache.lua，
+# 否则用跨平台版 plugins/4_svg_cache_portable.lua（经 core/helper.py，结果一致）。
 if [[ "$SELECTED_SVG_BACKEND" == "rsvg-convert" ]] \
     && command -v parallel > /dev/null 2>&1 \
     && command -v sha256sum > /dev/null 2>&1 \
@@ -754,6 +777,15 @@ print_info "OUTPUT" "$(format_option "-output/-o" "$FINAL_DOCX_PATH")"
 # 所有启动阶段警告统一放在信息块最后
 print_warnings
 
+# 警告之后输出插件信息：与 core/make_word.py 的 _print_plugin_info 同格式
+# （每个插件一行：`[PLUGIN  ] 短名 : 启用`；本脚本没有插件开关，恒为「启用」）
+print_info "PLUGIN" "$(format_option "fix_etal"     "启用")"
+print_info "PLUGIN" "$(format_option "breaks"       "启用")"
+print_info "PLUGIN" "$(format_option "replace_nbsp" "启用")"
+print_info "PLUGIN" "$(format_option "svg_cache"    "启用")"
+print_info "PLUGIN" "$(format_option "table_style"  "启用")"
+print_info "PLUGIN" "$(format_option "symbol_font"  "启用")"
+
 # 两个后端的可用性一并列出；rsvg-convert 后固定两个空格，与 Python 入口一致
 print_info "BACKEND" \
     "rsvg-convert  : $(backend_state_text rsvg-convert)；resvg : $(backend_state_text resvg)"
@@ -770,7 +802,7 @@ export SVG_HELPER="$SCRIPT_DIR/$HELPER_FILENAME"
 export SVG_DPI=300
 export SVG_JOBS=256
 
-# 与 make_word.py 一样：选定后端才写入 SVG_BACKEND，helper.py 据此转换
+# 与 core/make_word.py 一样：选定后端才写入 SVG_BACKEND，helper 据此转换
 if [[ -n "$SELECTED_SVG_BACKEND" ]]; then
     export SVG_BACKEND="$SELECTED_SVG_BACKEND"
 fi
@@ -785,7 +817,7 @@ for LUA_FILTER_NAME in "${LUA_FILTER_FILENAMES[@]}" "$SVG_FILTER_FILENAME"; do
     LUA_FILTER_ARGS+=("--lua-filter=$SCRIPT_DIR/$LUA_FILTER_NAME")
 done
 
-# Pandoc 在项目目录的父目录中运行，与 make_word.py 的 cwd 一致，
+# Pandoc 在项目目录的父目录中运行，与 core/make_word.py 的 cwd 一致，
 # 保证 Lua 过滤器解析“项目名/相对路径”的方式完全相同。
 cd -- "$PROJECT_PARENT"
 
@@ -796,7 +828,7 @@ cd -- "$PROJECT_PARENT"
 #   --from             启用下标、原始 HTML，并允许转义所有符号
 #   --filter           pandoc-crossref 处理图表公式的交叉引用
 #   --citeproc         按 CSL 样式处理参考文献
-#   --lua-filter       依次执行 1_fix_etal / 2_breaks / 3_replace_nbsp / SVG 缓存
+#   --lua-filter       依次执行 plugins/ 下的 1_fix_etal / 2_breaks / 3_replace_nbsp / SVG 缓存
 #   --reference-doc    使用 ref.docx 作为 Word 样式模板
 # 注意：bash 的续行反斜杠后不能接注释，所以说明统一写在命令上方
 # ------------------------------------------------------------
@@ -839,7 +871,7 @@ else
     set -e
 fi
 
-# 与 make_word.py 的 CalledProcessError 处理一致：输出统一的错误行并返回 1
+# 与 core/make_word.py 的 CalledProcessError 处理一致：输出统一的错误行并返回 1
 # 中断（Ctrl-C，返回码 130）与 Python 的 KeyboardInterrupt 一致：静默返回 130
 if [[ "$PANDOC_STATUS" -eq 130 ]]; then
     exit 130
@@ -851,25 +883,36 @@ fi
 
 print_separator
 print_info "DONE" "pandoc done!"
-print_separator
-
 
 # ------------------------------------------------------------
 # 步骤 2: 根据 manifest 把中间 docx 中的 PNG 还原为 SVG，输出最终 docx
-# restore_svg.py 只处理 Manifest 中匹配到的 PNG，其余图片保持原样；
+# core/restore_svg.py 只处理 Manifest 中匹配到的 PNG，其余图片保持原样；
 # 其输出编码由已导出的 PMW_ENCODING 决定（无需再经 iconv）。
-# --no-banner：编码行与首尾分隔线由本脚本统一打印，保证与 pmw 流程
-# 的输出结构和行数完全一致。
+# --no-banner：只关掉子进程的 [ENCODING] 说明行与块尾分隔线；块首分隔线
+# 由脚本自己打印（与 pmw 流程的分隔线结构逐行一致）。
 # ------------------------------------------------------------
 python3 "$SCRIPT_DIR/$RESTORE_SVG_SCRIPT_FILENAME" --no-banner \
     "$INTERMEDIATE_DOCX_PATH" \
     "$FINAL_DOCX_PATH" \
     "$SVG_MANIFEST_PATH"
 
+# ------------------------------------------------------------
+# 步骤 4: docx 后处理插件（按插件清单顺序依次执行）
+#   5_table_style.py  经典三线表（1.5 / 0.75 / 1.5 pt）+ 1.25 倍行距
+#   6_symbol_font.py  科学符号字体（Times New Roman + en-US）
+# 两者都原地改写最终 docx（先整体读入内存再原子替换）；与 pmw 流程调用的
+# 是同一份实现（core/make_word.py 的 _apply_docx_plugins）。
+# --no-banner 约定同 core/restore_svg.py（块首分隔线仍由插件自己打印）。
+# ------------------------------------------------------------
+python3 "$SCRIPT_DIR/$TABLE_STYLE_PLUGIN_FILENAME" --no-banner \
+    "$FINAL_DOCX_PATH"
+python3 "$SCRIPT_DIR/$SYMBOL_FONT_PLUGIN_FILENAME" --no-banner \
+    "$FINAL_DOCX_PATH"
+
 print_separator
 print_info "DONE" "all done!"
 print_separator
 
-# 总耗时（与 make_word.py 的 [TIME] 行同格式，保留两位小数）
+# 总耗时（与 core/make_word.py 的 [TIME] 行同格式，保留两位小数）
 ELAPSED_NS=$(( $(date +%s%N) - START_NS ))
 print_info "TIME" "$(awk -v ns="$ELAPSED_NS" 'BEGIN { printf "%.2fs", ns / 1e9 }')"

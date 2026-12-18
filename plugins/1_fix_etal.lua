@@ -17,8 +17,12 @@
 
 -- pandoc 的 package.path 不含过滤器所在目录，先注册脚本目录，
 -- 才能 require 到同目录的 pmw_common.lua。
-local script_dir = PANDOC_SCRIPT_FILE
-  and PANDOC_SCRIPT_FILE:match("^(.*)/[^/]*$") or "."
+-- PANDOC_SCRIPT_FILE 在 Windows 上是反斜杠路径，UNC 时还是
+-- \\?\UNC\server\share\… 这种扩展形式：先统一成 /、去掉 \\?\ 前缀，
+-- 再取目录，否则 require("pmw_common") 在 Windows 上会找不到
+local script_path = (PANDOC_SCRIPT_FILE or ""):gsub("\\", "/")
+script_path = script_path:gsub("^//%?/UNC/", "//"):gsub("^//%?/", "")
+local script_dir = script_path:match("^(.*)/[^/]*$") or "."
 package.path = script_dir .. "/?.lua;" .. package.path
 local L = require("pmw_common")
 

@@ -1,23 +1,37 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-helper.py —— 供 4_svg_cache_portable.lua 调用的本地辅助程序（跨平台）
+helper.py —— 核心与插件共用的辅助程序（跨平台）
 
-4_svg_cache_portable.lua（pandoc Lua 过滤器）只有标准 Lua 库，
-无法跨平台地计算 SHA-256、并行调用 SVG→PNG 转换后端，
-因此把这些能力封装在本程序中，由 Lua 过滤器通过命令行调用：
+两类用途：
 
-  helper.py sha256 <文件>...      输出每个文件的 SHA-256（每行 "摘要<TAB>路径"，
-                                  一次调用可传多个文件，避免逐文件启动进程）
-  helper.py parallel <任务文件>    并行执行任务文件（JSON Lines，每行
-                                   {"svg": ..., "png": ..., "dpi": ...}）
+1) 供 plugins/4_svg_cache_portable.lua 调用的本地辅助程序（命令行子命令）
+   4_svg_cache_portable.lua（pandoc Lua 插件）只有标准 Lua 库，
+   无法跨平台地计算 SHA-256、并行调用 SVG→PNG 转换后端，
+   因此把这些能力封装在本程序中，由 Lua 过滤器通过命令行调用：
+
+     helper.py sha256 <文件>...      输出每个文件的 SHA-256（每行 "摘要<TAB>路径"，
+                                     一次调用可传多个文件，避免逐文件启动进程）
+     helper.py parallel <任务文件>    并行执行任务文件（JSON Lines，每行
+                                     {"svg": ..., "png": ..., "dpi": ...}）
+
+2) 供核心（core/console.py、core/make_word.py、core/restore_svg.py）
+   与插件（plugins/5_table_style.py、plugins/6_symbol_font.py）导入的公共函数：
+
+     输出编码协商    configure_stdio_encoding / resolve_output_encoding
+     选项行格式      format_option（14 列对齐）
+     日志            log / log_warning / log_error / separator
+                     （滤镜与插件统一格式：[TAG     ] 消息；
+                      TAG_COLORS：FILTER/DONE/WARNING/ERROR 红，
+                      INFO/TABLE/SYMBOL 绿）
+     相对路径显示    script_label（[FILTER] 行统一显示 plugins/xxx、core/xxx）
 
 SVG → PNG 后端选择（仅 parallel 子命令触发）：
   默认按平台优先级自动选择——Linux: rsvg-convert → resvg；
   其他系统（Windows/macOS）: resvg。
   其中 resvg 来自 pip 包 resvg-py：wheel 自带渲染引擎，不需要任何系统库，
   各平台（含 Windows 32/64 位）都能直接 pip 安装。
-  make_word.py 的 -svg 参数可显式指定后端，选中的后端经 SVG_BACKEND
+  core/make_word.py 的 -svg 参数可显式指定后端，选中的后端经 SVG_BACKEND
   环境变量传入，保证启动显示的"选用后端"与实际转换所用一致。
 """
 
@@ -31,6 +45,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 # 默认转换参数：分辨率 300 dpi；最多 256 个并行转换任务
 DEFAULT_DPI = 300
@@ -95,6 +110,96 @@ def stream_supports_color(stream):
         )
     except Exception:
         return False
+
+
+# ============================================================
+# 日志层：Lua 过滤器、插件与核心共用同一套配色与格式
+# ============================================================
+
+# ANSI 颜色码：配色与 Lua 过滤器统一（分割线紫色 #8B208A，
+# FILTER/DONE/WARNING 红色 #BD0026，中间信息绿色 #37AB78）
+class C:
+    """ANSI 配色（色值与 Lua 过滤器、core/console.py 相同）。"""
+
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    PURPLE = "\033[38;2;139;32;138m"   # #8B208A 分割线
+    GREEN = "\033[38;2;55;171;120m"    # #37AB78
+    RED = "\033[38;2;189;0;38m"        # #BD0026
+
+
+# 标签 → 颜色（与 Lua 插件配色统一：FILTER/DONE/WARNING 红色，
+# 中间的 INFO/SVG/TABLE/SYMBOL 等信息输出绿色，消息不配色）
+TAG_COLORS = {
+    "FILTER": C.RED,
+    "INFO": C.GREEN,
+    "TABLE": C.GREEN,
+    "SYMBOL": C.GREEN,
+    "DONE": C.RED,
+    "WARNING": C.RED,
+    "ERROR": C.RED,
+}
+
+# 包根目录（core/ 的上一级）：用于把脚本/插件路径显示成相对路径
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def script_label(path):
+    """脚本 / 插件路径的显示形式：能相对包根目录时用相对路径。
+
+    例如 /…/pmw_md2word/plugins/5_table_style.py → plugins/5_table_style.py；
+    包外路径原样返回。日志里的 [FILTER] 行统一用它。
+    """
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(PACKAGE_ROOT).as_posix()
+    except ValueError:
+        return str(resolved)
+
+# 88 字符分割线，与 Lua 过滤器及包装层输出保持一致
+SEPARATOR = "─" * 88
+
+_STDOUT_COLOR = stream_supports_color(sys.stdout)
+_STDERR_COLOR = stream_supports_color(sys.stderr)
+
+
+def separator():
+    """输出 88 字符紫色分割线（#8B208A，与包装层统一）。"""
+    if _STDOUT_COLOR:
+        print(f"{C.PURPLE}{SEPARATOR}{C.RESET}", flush=True)
+    else:
+        print(SEPARATOR, flush=True)
+
+
+def log(message, tag="INFO"):
+    """输出一行日志：标签按 TAG_COLORS 配色加粗，消息不配色。"""
+    label = f"[{tag:<8}]"
+    if _STDOUT_COLOR:
+        print(
+            f"{TAG_COLORS.get(tag, C.PURPLE)}{C.BOLD}{label}{C.RESET} "
+            f"{message}",
+            flush=True,
+        )
+    else:
+        print(f"{label} {message}", flush=True)
+
+
+def log_warning(message):
+    """输出红色 WARNING 标签的日志（#BD0026，与 FILTER/DONE 同色）。"""
+    log(message, tag="WARNING")
+
+
+def log_error(message):
+    """输出红色 ERROR 标签的日志到 stderr。"""
+    label = f"[{'ERROR':<8}]"
+    if _STDERR_COLOR:
+        print(
+            f"{TAG_COLORS['ERROR']}{C.BOLD}{label}{C.RESET} {message}",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        print(f"{label} {message}", file=sys.stderr, flush=True)
 
 
 # ============================================================

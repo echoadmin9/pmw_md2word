@@ -111,79 +111,13 @@ STORE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".we
 
 
 # ============================================================
-# 日志
+# 日志（统一实现在 core/helper.py：与 Lua 插件、docx 后处理插件共用）
 # ============================================================
 
-# ANSI 颜色码：配色与 Lua 过滤器统一（分割线紫色 #8B208A，
-# FILTER/DONE/WARNING 红色 #BD0026，中间信息绿色 #37AB78）
-class C:
-    """ANSI 配色（色值与 Lua 过滤器、make_word.py 相同）。"""
-
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    PURPLE = "\033[38;2;139;32;138m"   # #8B208A 分割线
-    GREEN = "\033[38;2;55;171;120m"    # #37AB78
-    RED = "\033[38;2;189;0;38m"        # #BD0026
-
-
-# 标签 → 颜色（与 Lua 过滤器配色统一：FILTER/DONE/WARNING 红色，
-# 中间的 INFO/SVG 等信息输出绿色，消息不配色）
-TAG_COLORS = {
-    "FILTER": C.RED,
-    "INFO": C.GREEN,
-    "DONE": C.RED,
-    "WARNING": C.RED,
-    "ERROR": C.RED,
-}
-
-
-# 颜色仅在终端启用：重定向到文件/管道时输出纯文本，
-# 避免日志中出现转义序列乱码（检测逻辑见 helper.py）。
-_STDOUT_COLOR = _helper.stream_supports_color(sys.stdout)
-_STDERR_COLOR = _helper.stream_supports_color(sys.stderr)
-
-
-# 88 字符分割线，与 Lua 过滤器及包装层输出保持一致
-SEPARATOR = "─" * 88
-
-
-def separator():
-    """输出 88 字符紫色分割线（#8B208A，与包装层统一）。"""
-    if _STDOUT_COLOR:
-        print(f"{C.PURPLE}{SEPARATOR}{C.RESET}", flush=True)
-    else:
-        print(SEPARATOR, flush=True)
-
-
-def log(message, tag="INFO"):
-    """输出一行日志：标签按 TAG_COLORS 配色加粗，消息不配色。"""
-    label = f"[{tag:<8}]"
-    if _STDOUT_COLOR:
-        print(
-            f"{TAG_COLORS.get(tag, C.PURPLE)}{C.BOLD}{label}{C.RESET} "
-            f"{message}",
-            flush=True,
-        )
-    else:
-        print(f"{label} {message}", flush=True)
-
-
-def log_warning(message):
-    """输出红色 WARNING 标签的日志（#BD0026，与 FILTER/DONE 同色）。"""
-    log(message, tag="WARNING")
-
-
-def log_error(message):
-    """输出红色 ERROR 标签的日志到 stderr。"""
-    label = f"[{'ERROR':<8}]"
-    if _STDERR_COLOR:
-        print(
-            f"{TAG_COLORS['ERROR']}{C.BOLD}{label}{C.RESET} {message}",
-            file=sys.stderr,
-            flush=True,
-        )
-    else:
-        print(f"{label} {message}", file=sys.stderr, flush=True)
+separator = _helper.separator
+log = _helper.log
+log_warning = _helper.log_warning
+log_error = _helper.log_error
 
 
 # ============================================================
@@ -662,7 +596,10 @@ def restore(input_docx, output_docx, manifest_path):
     if not input_docx.is_file():
         raise FileNotFoundError(input_docx)
 
-    log(f"{Path(__file__).resolve()} 开始处理", tag="FILTER")
+    # 每个步骤 / 插件独占一块输出：块首一条 88 字符分隔线，
+    # 与 Lua 插件、plugins/docx_common.log_start 的写法一致
+    _helper.separator()
+    log(f"{_helper.script_label(__file__)} 开始处理", tag="FILTER")
     log(f"中间 DOCX: {input_docx}")
     log(f"输出 DOCX: {output_docx}")
     log(f"Manifest: {manifest_path}")
@@ -941,23 +878,20 @@ def main():
 
     args = parser.parse_args()
 
-    # --no-banner 供 pmw_md2word.sh 使用：外壳流程已经打印过编码行并自行
-    # 管理分隔线，这里不再重复，保证两个入口的输出逐行一致。
-    # 单独运行本脚本时（无此参数）仍打印编码依据与首尾分隔线。
+    # --no-banner 供 pmw_md2word.sh 使用：外壳流程已经打印过编码行，
+    # 这里不再重复。块首分隔线由 restore() 自己打印（两个入口都要），
+    # 只有块尾分隔线属于“单独运行时的收尾”，由 show_banner 控制。
     show_banner = not args.no_banner
 
-    if show_banner:
+    if show_banner and _ENCODING_NOTE:
         # 编码为自动判定时说明依据（经 make_word.py 调用时由后者打印，
         # 单独运行本脚本时在这里打印，避免重复）
-        if _ENCODING_NOTE:
-            log(
-                _helper.format_option(
-                    "-encoding", _OUTPUT_ENCODING, _ENCODING_NOTE
-                ),
-                tag="ENCODING",
-            )
-
-        separator()
+        log(
+            _helper.format_option(
+                "-encoding", _OUTPUT_ENCODING, _ENCODING_NOTE
+            ),
+            tag="ENCODING",
+        )
 
     try:
         restore(

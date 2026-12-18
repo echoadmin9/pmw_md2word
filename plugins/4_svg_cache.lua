@@ -4,7 +4,7 @@
 -- Pandoc SVG → PNG 并行缓存（Linux 版，pmw_md2word.sh 使用），
 -- 同时修正非 SVG 图片的路径。
 -- 底层工具：sha256sum（哈希）+ rsvg-convert / GNU parallel（并行转换）。
--- 跨平台版见 4_svg_cache_portable.lua（经 helper.py 调用）。
+-- 跨平台版见 4_svg_cache_portable.lua（经 core/helper.py 调用）。
 --
 -- SVG_BACKEND 在本文件中不生效：pmw_md2word.sh 只在选定 rsvg-convert
 -- 时使用本文件，转换固定调用 rsvg-convert。
@@ -26,7 +26,7 @@
 --   3. 相对于工作目录的路径（仅非 SVG）
 --   4. 旧项目名映射
 --
--- SVG：转换为 PNG 并写入 Manifest，由 restore_svg.py 恢复矢量图。
+-- SVG：转换为 PNG 并写入 Manifest，由 core/restore_svg.py 恢复矢量图。
 -- 非 SVG（png/jpg/gif 等）：不转换，只把路径改写为可被 Pandoc
 -- 找到的绝对路径。
 -- 远程链接与 data: URI：保持原样。
@@ -269,8 +269,12 @@ local png_sources = {}     -- 缓存 PNG 路径 → source（检测路径冲突�
 
 -- pandoc 的 package.path 不含过滤器所在目录，先注册脚本目录，
 -- 才能 require 到同目录的 pmw_common.lua。
-local script_dir = PANDOC_SCRIPT_FILE
-  and PANDOC_SCRIPT_FILE:match("^(.*)/[^/]*$") or "."
+-- PANDOC_SCRIPT_FILE 在 Windows 上是反斜杠路径，UNC 时还是
+-- \\?\UNC\server\share\… 这种扩展形式：先统一成 /、去掉 \\?\ 前缀，
+-- 再取目录，否则 require("pmw_common") 在 Windows 上会找不到
+local script_path = (PANDOC_SCRIPT_FILE or ""):gsub("\\", "/")
+script_path = script_path:gsub("^//%?/UNC/", "//"):gsub("^//%?/", "")
+local script_dir = script_path:match("^(.*)/[^/]*$") or "."
 package.path = script_dir .. "/?.lua;" .. package.path
 local L = require("pmw_common")
 
@@ -792,7 +796,7 @@ end
 
 local function write_manifest()
   -- 写出本次转换的 Manifest（先写 .tmp 再 rename，保证内容完整）；
-  -- 供 restore_svg.py 恢复 SVG 矢量图。
+  -- 供 core/restore_svg.py 恢复 SVG 矢量图。
   -- 只需重新计算本次转换过的 PNG 的哈希；缓存命中的 PNG 已在
   -- cache_valid() 中校验并复用其哈希，不再重复读取大文件。
   for source, png in pairs(pending) do

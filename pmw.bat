@@ -6,9 +6,11 @@ rem Add this directory to PATH, then run:
 rem   set PATH=<package dir>;%PATH%
 rem   pmw.bat [project dir / file.md]
 rem
-rem Same behavior as the pip-installed entry point (both call make_word.py).
+rem This wrapper is an entry only: it launches the package entry
+rem make_word.py -> core/cli.py -> core/make_word.py -> plugins/.
+rem Same behavior as the pip-installed entry point (same core).
 rem
-rem Output encoding is negotiated by make_word.py / helper.py:
+rem Output encoding is negotiated by core/make_word.py / core/helper.py:
 rem   real console (cmd / PowerShell)        -> UTF-8 + codepage 65001
 rem   Git Bash / MSYS2 / VS Code terminal    -> UTF-8 + codepage 65001
 rem   MobaXterm / Cygwin pty, pipes, files   -> system ANSI codepage (GBK)
@@ -51,9 +53,12 @@ rem 将本脚本所在目录加入 PATH 后即可使用:
 rem   set PATH=<包目录>;%PATH%
 rem   pmw.bat [项目目录/文件名.md]
 rem
-rem 与 pip install 生成的入口行为一致（均调用 make_word.py）。
+rem 本文件只是入口：启动包内入口脚本 make_word.py，再交由核心
+rem core/cli.py → core/make_word.py → 插件 plugins/
+rem （1..4_*.lua、5_table_style.py、6_symbol_font.py）。
+rem 与 pip install 生成的入口行为一致（同一条链路）。
 rem
-rem 输出编码由 make_word.py / helper.py 自动协商：
+rem 输出编码由 core/make_word.py / core/helper.py 自动协商：
 rem   cmd / PowerShell 等真实控制台           → UTF-8，代码页切 65001
 rem   Git Bash / MSYS2 / VS Code 终端         → UTF-8，代码页切 65001
 rem   MobaXterm / Cygwin 伪终端、管道、重定向 → 系统代码页（中文为 GBK）
