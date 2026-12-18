@@ -17,6 +17,13 @@ plugins/6_symbol_font.py —— 插件 symbol_font：科学符号字体
   希腊字母 Α-Ω / α-ω、µ ± ∓ × ÷ ∑ ∏ √ ∝ ∞ ∂ ∫ ∮ ∇ ∠ ⊥ ∥ ∈ ∉ ⊂ ⊃ ∪ ∩
   ≤ ≥ ≠ ≈ ≡ ≅ ∼ ∆ −、Å ° ‰ ′ ″ ℃ † ‡、→ ← ↑ ↓ ↔ ⇒ ⇔
 
+可配置项（config.py 的 SYMBOL_FONT、MakeWord 的 symbol_* 属性或 process 的关键字）：
+
+  font            西文字体（默认 "Times New Roman"）
+  lang            校对语言（默认 "en-US"）
+  extra_symbols   追加到内置清单之外的符号（单字符列表；默认空）
+  symbols         给了非空列表就完全替换内置清单（优先于 extra_symbols）
+
 只处理正文主文档 word/document.xml，其余部件逐字节保留。
 
 日志（每处理一个符号给出一行位置信息）：
@@ -41,6 +48,7 @@ import argparse
 import copy
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 try:  # 作为包内插件被核心加载
@@ -87,7 +95,39 @@ SYMBOLS = (
 )
 
 _SYMBOL_SET = frozenset(SYMBOLS)
-_SYMBOL_RE = re.compile("[" + "".join(re.escape(ch) for ch in SYMBOLS) + "]")
+
+
+@lru_cache(maxsize=16)
+def _pattern(chars):
+    """把符号清单编译成逐字符匹配的正则（清单变了就另编一份，缓存复用）。"""
+    return re.compile("[" + "".join(re.escape(ch) for ch in chars) + "]")
+
+
+_SYMBOL_RE = _pattern(SYMBOLS)
+
+
+def _char_list(value, name):
+    """校验配置里的符号清单：None → ()，否则每个元素必须是一个字符。"""
+    if value is None:
+        return ()
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"{name} 必须是单字符字符串的列表: {value!r}")
+    for item in value:
+        if not isinstance(item, str) or len(item) != 1:
+            raise ValueError(f"{name} 里有非单字符项: {item!r}")
+    return tuple(value)
+
+
+def active_symbols(extra_symbols=None, symbols=None):
+    """算出本次生效的符号清单。
+
+    symbols 给了（非空）就完全替换内置清单，否则用内置 SYMBOLS；
+    extra_symbols 再往上面追加（去重、保持顺序）。
+    """
+    base = _char_list(symbols, "symbols") or tuple(SYMBOLS)
+    return tuple(
+        dict.fromkeys(base + _char_list(extra_symbols, "extra_symbols"))
+    )
 
 
 def summary(font=SYMBOL_FONT, lang=SYMBOL_LANG):
@@ -108,18 +148,20 @@ def new_stats():
 # 文本切分
 # ============================================================
 
-def split_segments(text):
+def split_segments(text, pattern=None):
     """把 text 切成 [(片段, 是否命中符号)]，命中部分为单个字符。
 
     例："E=Δ*E*±1" → [("E=", False), ("Δ", True), ("*E*", False),
                        ("±", True), ("1", False)]
+    pattern 省略时用内置清单；给了就用给定清单编译的正则。
     """
-    if not _SYMBOL_RE.search(text):
+    pattern = pattern or _SYMBOL_RE
+    if not pattern.search(text):
         return [(text, False)]
 
     segments = []
     pos = 0
-    for match in _SYMBOL_RE.finditer(text):
+    for match in pattern.finditer(text):
         if match.start() > pos:
             segments.append((text[pos:match.start()], False))
         segments.append((match.group(0), True))
@@ -232,7 +274,7 @@ def _replace_run(parent, run, new_runs):
         parent.insert(position + offset, new_run)
 
 
-def _style_run(parent, run, stats, font, lang_id):
+def _style_run(parent, run, stats, font, lang_id, pattern=_SYMBOL_RE):
     """单个 run：含目标符号时拆成「普通片段 run / 单符号 run」并替换回原位置。
 
     - 普通片段沿用原 run 的 rPr；非文本子元素（w:br / w:tab / w:drawing…）
@@ -242,7 +284,7 @@ def _style_run(parent, run, stats, font, lang_id):
     rPr = find_child(run, "rPr")
     children = [c for c in run if c.tag != q("rPr")]
 
-    if not any(c.tag == q("t") and _SYMBOL_RE.search(c.text or "") for c in children):
+    if not any(c.tag == q("t") and pattern.search(c.text or "") for c in children):
         return  # 这个 run 里没有目标符号，原样不动
 
     new_runs = []
@@ -262,7 +304,7 @@ def _style_run(parent, run, stats, font, lang_id):
             plain_run().append(child)
             continue
 
-        for segment, is_symbol in split_segments(child.text or ""):
+        for segment, is_symbol in split_segments(child.text or "", pattern):
             if not segment:
                 continue
             if is_symbol:
@@ -281,20 +323,23 @@ def _style_run(parent, run, stats, font, lang_id):
         stats["runs_split"] += 1
 
 
-def style_symbols(root, stats, font=SYMBOL_FONT, lang_id=SYMBOL_LANG):
+def style_symbols(root, stats, font=SYMBOL_FONT, lang_id=SYMBOL_LANG,
+                  symbols=SYMBOLS):
     """给含目标符号的 run 套上西文字体与英文校对语言（必要时拆分 run）。
 
+    symbols 是本次生效的符号清单（默认内置 SYMBOLS，可由 config 追加/替换）。
     返回 [(段落号, 列号, 符号)]（按文档顺序，均从 1 起算）：
     段落号 = 全文第几个 w:p（含表格单元格内的段落）；
     列号 = 该段落可见文本中的第几个字符。
     """
+    pattern = _pattern(tuple(symbols))
     items = []
     paragraph_no = 0
 
     for para in root.iter(q("p")):
         paragraph_no += 1
         text = "".join(el.text or "" for el in _paragraph_text_nodes(para))
-        matches = list(_SYMBOL_RE.finditer(text))
+        matches = list(pattern.finditer(text))
         if not matches:
             continue
 
@@ -302,7 +347,7 @@ def style_symbols(root, stats, font=SYMBOL_FONT, lang_id=SYMBOL_LANG):
             items.append((paragraph_no, match.start() + 1, match.group(0)))
 
         for parent, run in _child_runs(para):
-            _style_run(parent, run, stats, font, lang_id)
+            _style_run(parent, run, stats, font, lang_id, pattern)
 
     return items
 
@@ -317,15 +362,21 @@ def process(
     *,
     font=SYMBOL_FONT,
     lang=SYMBOL_LANG,
+    extra_symbols=None,
+    symbols=None,
 ):
-    """读入 docx → 符号 run 设西文字体 + 英文校对语言 → 写出。"""
+    """读入 docx → 符号 run 设西文字体 + 英文校对语言 → 写出。
+
+    extra_symbols / symbols 来自 config.py（可选）；省略时用内置 97 个码位。
+    """
     stats = new_stats()
+    chars = active_symbols(extra_symbols=extra_symbols, symbols=symbols)
 
     archive = D.DocxArchive(input_docx)
     D.log_start(__file__)
 
     root = archive.document()
-    items = style_symbols(root, stats, font, lang)
+    items = style_symbols(root, stats, font, lang, chars)
 
     # 每个符号一行位置：段号 = 全文第几段，列号 = 该段第几个字符
     for paragraph_no, column, symbol in items:
@@ -347,6 +398,7 @@ def process(
 # ============================================================
 
 def main(argv=None):
+    """命令行入口：读 config.py 取本插件参数 → process() 改写 docx。"""
     parser = argparse.ArgumentParser(
         description=(
             "docx 后处理插件 symbol_font：科学符号字体"
@@ -367,8 +419,15 @@ def main(argv=None):
     if show_banner:
         D.log_encoding_banner()
 
+    # 单独运行（pmw_md2word.sh 也走这里）时从 config.py 取本插件参数：
+    # 项目目录 = 输入 docx 所在目录（无 config.py 就用内置默认）
     try:
-        process(args.input_docx.resolve(), args.output_docx)
+        settings = D.config.load(args.input_docx.resolve().parent)
+        process(
+            args.input_docx.resolve(),
+            args.output_docx,
+            **settings.symbol_font,
+        )
     except Exception as exc:
         helper.log_error(str(exc))
         if show_banner:

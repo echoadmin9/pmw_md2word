@@ -11,8 +11,9 @@ main.md ──① 检查──> ──② pandoc 转换──> 中间 docx ─�
 ```
 
 - ① **检查**：校验输入 Markdown 与全部资源文件（bib / csl / yaml / docx
-  模板）、核心脚本、插件（Lua 插件 + 两个 docx 插件）与外部命令，
-  缺失项一次性列出并退出
+  模板）、核心脚本、**启用的**插件与外部命令，缺失项一次性列出并退出
+  - 开始前先读可选配置 `config.py`（项目目录 > 包根 > 内置默认，两处都缺
+    也能跑）：插件开关、插件参数、`SVG_DPI` / `SVG_JOBS`（见 §3.8）
 - ② **pandoc 转换**：pandoc 依次执行 pandoc-crossref → citeproc → 4 个
   Lua 插件（`plugins/`），输出中间 docx
   - Word 的 docx writer 不直接支持 SVG，`4_svg_cache` 插件把文档中的
@@ -40,8 +41,10 @@ pmw_md2word/
 ├── make_word.py                # 入口：兼容入口（python make_word.py / pip 的 pmw 命令）
 ├── __main__.py                 # 入口：python -m pmw_md2word
 ├── __init__.py                 # 包导出：MakeWord / MakeWordError
+├── config.py                   # 可选配置（包自带默认 + 示例注释；项目目录同名文件优先）
 ├── core/                       # ── 核心 ──
 │   ├── cli.py                  #   命令行：参数解析、错误输出、退出码
+│   ├── config.py               #   读 config.py：合并（项目 > 包根 > 内置）、校验、输出 shell 变量
 │   ├── make_word.py            #   流程：MakeWord（check / convert / 步骤 ②③④ 编排）
 │   ├── console.py              #   包装层终端输出（信息行 / 警告 / 错误 / 分割线）
 │   ├── helper.py               #   公共辅助：编码协商 / 选项行 / 日志 / SVG 后端 / sha256 / 并行转换
@@ -61,7 +64,8 @@ pmw_md2word/
 │   ├── fixture.py              #   两个插件自检共用的测试夹具
 │   ├── table_style_selftest.py #   5_table_style.py 自检
 │   ├── symbol_font_selftest.py #   6_symbol_font.py 自检
-│   └── makeword_plugin_selftest.py  # 插件开关 / 参数 / [PLUGIN] 信息行
+│   ├── makeword_plugin_selftest.py  # 插件开关 / 参数 / [PLUGIN] 信息行
+│   └── config_selftest.py      #   config.py 读取 / 合并 / 校验 / main() 输出
 ├── pyproject.toml              # 打包配置（子包与插件数据）
 ├── requirements.txt            # Python 依赖清单（含固定版本号）
 ├── ref.csl / ref.yaml / ref.docx
@@ -118,10 +122,19 @@ pmw_md2word/
 - **`_print_plugin_info()`**：输出 `[PLUGIN  ] 短名 : 启用` / `未启用`
   （`format_option` 对齐到 14 列；不带文件名与参数摘要——文件名见步骤 ④ 的
   `[FILTER]` 行，参数见 `[DONE]` 行的括号摘要）
+- **配置读取（`_settings = core/config.py:load(project_dir)`）**：构造时按
+  「项目目录 > 包根 > 内置默认」读 `config.py`；`dpi/jobs` 的构造参数默认
+  `None` 表示沿用配置里的 `SVG_DPI / SVG_JOBS`；插件的取值优先级是
+  「类属性（内置默认）< config.py < 构造参数」，映射关系来自
+  `Plugin.config`（`table_style` 四条 + `symbol_font` 四条）
+- **`[CONFIG]` 行**：`print_info("CONFIG", format_option("config.py", display))`，
+  `display` 由 `core/config.py` 给出（见 §3.8）
 - **convert()**：按统一格式输出 `-encoding` / `python path` 两行与资源行
   （`-input/-i` / `-bib` / `-csl` / `-yaml` / `-docx` / `-svg` /
-  `-output/-o`）→ 警告 → `[PLUGIN]` 行（逐个插件：`短名 : 启用/未启用`）
-  → `[BACKEND]` 行；随后通过 `helper.resolve_backend` 选定
+  `-output/-o`）→ `[CONFIG  ] config.py` 行（读到哪份配置，见 §3.8）→
+  警告（config.py 的提醒排在最前）→ `[PLUGIN]` 行（逐个插件：
+  `短名 : 启用/未启用`）→ `[BACKEND]` 行；随后通过
+  `helper.resolve_backend` 选定
   SVG 后端（显示即所用）→ `_run_pandoc()` →（`svg_cache` 启用时）
   `_restore_svg()` → `_apply_docx_plugins()` → 打印总耗时
   - 启动阶段的警告（bib 回退、未检测到 SVG 后端、使用包内示例）暂存后
@@ -258,12 +271,51 @@ bottom_border_pt, line_spacing)`：输出省略时原地写回。只处理正文
   - `[DONE    ] 符号字体：共 6 个符号（Times New Roman + en-US）`
     （`summary(**options)` → `Times New Roman + en-US`）
 
-### 3.8 插件框架（plugins/__init__.py）
+### 3.8 core/config.py —— 可选配置文件 config.py
+
+`config.py` 让「不改代码、不改命令行」也能按项目调插件。**两处都没有也能
+正常运行**（落回内置默认，不报错）。
+
+- **位置与优先级**：项目目录（输入 md 所在目录）的 `config.py`
+  > 包根（与 `pmw` 同级）的 `config.py` > 代码内置默认；
+  命令行选项与 `MakeWord(...)` 构造参数仍然最高。
+  项目级只覆盖它写了的键（如 `TABLE_STYLE = {"line_spacing": 1.5}`
+  就只改行距）
+- **只认 4 块**（其余全大写名 → 一行 `[WARNING] 未知配置项: X（来自 <文件>）`；
+  小写名忽略）：
+  - `PLUGINS`：`{短名: bool}` 或 `[短名, …]`（只启用列出的）；按层叠加
+  - `TABLE_STYLE`：`top_border_pt / header_border_pt / bottom_border_pt /
+    line_spacing`（非负 pt，行距 > 0）
+  - `SYMBOL_FONT`：`font / lang / extra_symbols / symbols`
+    （`symbols` 给了就完全替换内置清单，否则内置 + `extra_symbols`）
+  - `SVG_DPI`（默认 300）、`SVG_JOBS`（默认 256）—— 正整数
+- **加载方式**：`importlib` 按文件路径读（不污染 `sys.path`），只收全大写
+  常量；语法错误 / 非法值抛 `ConfigError`（消息带文件名与项名），
+  `MakeWord` 包成 `MakeWordError` → `[ERROR]` 并退出
+- **`[CONFIG]` 行的显示文本**（`Settings.display`）：
+  项目 `config.py` 生效 → 该文件绝对路径；只有包根 → `<包目录名>/config.py`；
+  两处都没有 → `使用内置默认`
+- **命令行入口 `python core/config.py <项目目录>`**：`pmw_md2word.sh` 用它拿同一份
+  结果（`CFG_CONFIG_DISPLAY`、`CFG_SVG_DPI/JOBS`、`CFG_PLUGIN_<短名>=0|1`、
+  `CFG_WARNINGS=(…)`）；出错时把原因写 stderr 并返回 1（由 shell 按 `[ERROR]`
+  格式输出），从而两个入口的配置行为与日志逐行一致
+- 插件短名取自 `plugins/__init__.py` 的 `PLUGIN_NAMES`（唯一数据源，不重复维护）；
+  脚本方式运行（没有包上下文）时按文件路径加载同一份 `plugins/__init__.py`
+- **同一份文件只读一次**：md 恰好放在包根目录里时，「项目目录的 config.py」与
+  「包根的 config.py」是同一份，按包根处理（`[CONFIG]` 显示 `<包目录名>/config.py`，
+  提醒也不会重复）
+- 插件的命令行入口（`5_table_style.py` / `6_symbol_font.py` 单独运行，也是
+  `pmw_md2word.sh` 的子进程）同样用 `core/config.py:load(输入 docx 所在目录)`
+  取本插件参数（经 `plugins/docx_common.py` 暴露的 `config` 模块）
+
+### 3.9 插件框架（plugins/__init__.py）
 
 - `PLUGINS`：插件清单，列表顺序就是逻辑 / 执行顺序；每个 `Plugin`
   （dataclass）只有四个字段：短名 `name`、文件名 `filename`、类型
   `kind`（`lua` = pandoc 插件 / `docx` = 后处理插件）、参数映射
-  `config`（`{插件关键字参数: MakeWord 属性名}`，仅 docx 插件用）；
+  `config`（`{插件关键字参数: MakeWord 属性名}`，仅 docx 插件用：
+  `table_style` 映射 `top/header/bottom_border_pt + line_spacing`，
+  `symbol_font` 映射 `font / lang / extra_symbols / symbols`）；
   `path` 属性给出相对包根目录的路径
 - `resolve_enabled(spec)`：把 `MakeWord(plugins=...)` 的三种写法规范化为
   `{短名: bool}`，未知短名抛 `ValueError`（MakeWord 包成 `MakeWordError`）
@@ -295,7 +347,7 @@ bottom_border_pt, line_spacing)`：输出省略时原地写回。只处理正文
 - `helper.TAG_COLORS` 里 `FILTER`/`DONE`/`WARNING`/`ERROR` 红色、
   `INFO`/`TABLE`/`SYMBOL` 绿色，其余标签紫色（消息本身不配色）
 
-### 3.9 输出编码协商（防乱码）
+### 3.10 输出编码协商（防乱码）
 
 `helper.configure_stdio_encoding()` / `resolve_output_encoding()` 是所有
 Python 入口共用的编码判定层（`core/console.py`、`core/restore_svg.py`、
@@ -345,8 +397,14 @@ pip 包：
 - **输出与 pmw 对齐**：同样的 `[ENCODING]` / `[PYTHON]` 启动行、资源行、
   `[OUTPUT]`、`[BACKEND]`、`[TIME]` 与分隔线结构；颜色按 stdout/stderr
   是否 TTY 决定，并经 `PMW_COLOR` 传给 Lua 插件
-- **插件信息行**：与 Python 入口同格式的 6 行 `[PLUGIN  ] 短名 : 启用`
-  （本脚本没有插件开关，恒为「启用」）
+- **配置读取**：启动时（打印 `[ENCODING]` / `[PYTHON]` 之前）调用
+  `python3 core/config.py <项目目录>` 取同一份结果并 `eval`（与 Python 入口
+  一致：`config.py` 出错时只打一行 `[ERROR]` 就退出，不先输出启动信息）；
+  `[CONFIG  ]` 行、`[PLUGIN  ]` 的启用/未启用、按开关过滤的 `--lua-filter`
+  列表与必需文件检查、`SVG_DPI/SVG_JOBS` 环境变量、是否跑步骤 ③④
+  （`svg_cache` 关闭时打同一行 `[WARNING]`）都以此为准；
+  配置出错时用 `print_error` 输出与 Python 入口相同的一行并返回 1
+- **插件信息行**：与 Python 入口同格式的 6 行 `[PLUGIN  ] 短名 : 启用/未启用`
 - **步骤 ③④**：`python3 core/restore_svg.py --no-banner …`，随后
   `python3 plugins/5_table_style.py --no-banner 输出.docx`、
   `python3 plugins/6_symbol_font.py --no-banner 输出.docx`（与核心调用同一份
@@ -384,6 +442,8 @@ pip 包：
 | 5 | `5_table_style.py` | `table_style` | docx | 经典三线表 1.5/0.75/1.5 pt + 1.25 倍行距 |
 | 6 | `6_symbol_font.py` | `symbol_font` | docx | 科学符号字体 Times New Roman + en-US |
 
+- 插件开关与参数：`config.py`（`PLUGINS` / `TABLE_STYLE` / `SYMBOL_FONT`，
+  见 §3.8）或 `MakeWord(...)`；两个 docx 插件单独运行时也自己读 config.py
 - `4_svg_cache.lua` 是 `svg_cache` 的 Linux 加速版，仅 `pmw_md2word.sh`
   在 rsvg-convert + GNU parallel + sha256sum 齐全时选用（Python 流程恒用
   `4_svg_cache_portable.lua`）

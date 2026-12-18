@@ -10,7 +10,8 @@ plugins/5_table_style.py —— 插件 table_style：经典三线表 + 1.25 倍�
   → 跨页重复表头（pandoc 写入的 w:trPr/w:tblHeader）保持原样，不动
   → 单元格段落行距按倍数设置
 
-四个可配置参数（MakeWord 的同名类属性 / 构造参数，也可直接传关键字参数）：
+四个可配置参数（MakeWord 的同名类属性 / 构造参数，也可直接传关键字参数；
+也写在 config.py 的 TABLE_STYLE 里 —— 单独运行本插件时同样会读 config.py）：
 
   top_border_pt     上边框粗细（pt，默认 1.5）
   header_border_pt  表头行下边框粗细（pt，默认 0.75）
@@ -387,6 +388,7 @@ def process(
 # ============================================================
 
 def main(argv=None):
+    """命令行入口：读 config.py 取本插件参数 → process() 改写 docx。"""
     parser = argparse.ArgumentParser(
         description="docx 后处理插件 table_style：经典三线表"
                     "（1.5 / 0.75 / 1.5 pt）+ 1.25 倍行距"
@@ -405,8 +407,15 @@ def main(argv=None):
     if show_banner:
         D.log_encoding_banner()
 
+    # 单独运行（pmw_md2word.sh 也走这里）时从 config.py 取本插件参数：
+    # 项目目录 = 输入 docx 所在目录（无 config.py 就用内置默认）
     try:
-        process(args.input_docx.resolve(), args.output_docx)
+        settings = D.config.load(args.input_docx.resolve().parent)
+        process(
+            args.input_docx.resolve(),
+            args.output_docx,
+            **settings.table_style,
+        )
     except Exception as exc:
         helper.log_error(str(exc))
         if show_banner:

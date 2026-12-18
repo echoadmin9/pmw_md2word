@@ -13,6 +13,7 @@ plugins/docx_common.py —— 两个 docx 后处理插件共用的公共模块�
   DocxArchive(path)          读入 docx，取/改正文 XML，再 save() 原子写出
   log_start(script)          块首分隔线 + `[FILTER  ] <相对路径> 开始处理`
   log_encoding_banner()      独立运行时的 [ENCODING] 说明行
+  config.load(project_dir)   读 config.py（插件单独运行时取本插件参数）
   q / find_child / set_element / insert_ordered / remove_children …
                              WordprocessingML 元素小工具（lxml 与标准库通用）
   parse_xml / xml_bytes      XML 解析与序列化（优先 lxml，回退标准库）
@@ -41,6 +42,12 @@ except ImportError:  # pragma: no cover - 直接以脚本运行时命中
 
 # 公开别名：插件里统一写 D.helper.log(...)
 helper = _helper
+
+# 可选配置读取（core/config.py）：插件的命令行入口单独运行时用它读 config.py
+try:
+    from ..core import config as config
+except ImportError:  # 直接以脚本运行时，core/ 已在上面加入 sys.path
+    import config
 
 # ============================================================
 # XML 库自动选择：优先 lxml，未安装回退标准库（输出等价）
@@ -139,6 +146,7 @@ def q(name):
 
 
 def local_name(el):
+    """元素标签的本地名（去掉 {命名空间} 前缀）；注释等非元素返回 ""。"""
     tag = el.tag
     if isinstance(tag, str) and "}" in tag:
         return tag.rsplit("}", 1)[1]

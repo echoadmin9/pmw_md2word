@@ -32,6 +32,7 @@ PLUGIN_NAMES = ["fix_etal", "breaks", "replace_nbsp", "svg_cache",
 
 
 def main():
+    """校验插件开关 / 参数 / [PLUGIN] 信息行，全部通过返回 0。"""
     tmpdir = Path(tempfile.mkdtemp(prefix="pmw_makeword_plugin_selftest_"))
     try:
         md = tmpdir / "proj" / "main.md"
@@ -118,9 +119,12 @@ def main():
                 == {"top_border_pt": 2.0, "header_border_pt": 1.0,
                     "bottom_border_pt": 3.0, "line_spacing": 1.5},
                 str(custom._plugin_options(plugin)))
-        F.check("未配置的插件参数为空",
-                custom._plugin_options(
-                    plugins.PLUGIN_BY_NAME["symbol_font"]) == {})
+        F.check("符号插件参数取自类属性（默认值）",
+                custom._plugin_options(plugins.PLUGIN_BY_NAME["symbol_font"])
+                == {"font": "Times New Roman", "lang": "en-US",
+                    "extra_symbols": [], "symbols": None},
+                str(custom._plugin_options(
+                    plugins.PLUGIN_BY_NAME["symbol_font"])))
 
         for bad in ({"table_top_border_pt": -1}, {"table_line_spacing": 0}):
             try:

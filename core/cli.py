@@ -13,10 +13,9 @@ core/cli.py —— 命令行：参数解析、错误输出与退出码
 -docx、-output/-o、-svg、-encoding。
 返回码：0 成功；1 转换/校验失败；130 用户中断（Ctrl-C）。
 
-插件开关与插件参数只在 MakeWord 类上配置（默认全部插件启用、
-table_top_border_pt=1.5 / table_header_border_pt=0.75 /
-table_bottom_border_pt=1.5 / table_line_spacing=1.25）；命令行入口
-使用默认值。
+插件开关、插件参数与 SVG_DPI / SVG_JOBS 不属于命令行选项：
+写在 config.py（项目目录 > 包根 > 内置默认，见 core/config.py），
+或用 Python 接口 MakeWord(...) / 类属性设置。
 """
 
 import subprocess

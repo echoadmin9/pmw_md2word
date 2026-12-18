@@ -27,10 +27,12 @@ S = F.load_plugin("6_symbol_font.py")
 
 
 def run(src, dst):
+    """静默调用 symbol_font.process（自检只关心断言结果）。"""
     return F.silenced(S.process, src, dst)
 
 
 def main():
+    """依次跑 5 组断言，全部通过返回 0。"""
     tmpdir = Path(tempfile.mkdtemp(prefix="pmw_symbol_font_selftest_"))
     try:
         src = F.build(tmpdir / "edge.docx")

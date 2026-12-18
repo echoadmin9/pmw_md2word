@@ -56,7 +56,7 @@ figPrefix:
 
 下标写法：CeO~2~
 
-下标写法，使用反斜杠转译@：Zn~1~\@CeO~2-x~
+下标写法，使用反斜杆转译@：Zn~1~\@CeO~2-x~
 
 上标写法：1.5×10^-3^
 
@@ -70,18 +70,15 @@ figPrefix:
 
 ## 识别中英文字符问题
 
-字符：[ΔE]{custom-style="EngSymbol"} 样式没问题，但是不能把delta显示为英文字符。
-
-现在由 pmw 的 docx 后处理插件 `plugins/6_symbol_font.py` 自动处理：输出时把
-希腊字母与常用数学 / 单位符号所在 run 的字体设为 Times New Roman、校对语言
-设为 en-US，无需再手动跑宏，`Δ*E*`、`*ΔE*` 这类斜体写法也不会遗漏。
-（`[ΔE]{custom-style="EngSymbol"}` 的写法仍可保留，但不再是必需的。）
+字符：[ΔE]{custom-style="EngSymbol"} 样式没问题，但是不能把delta显示为英文字符，后续用宏一键替换delta；
 
 左右是空格就能识别为英文字符
 
 左右有空格： ΔE
 
 左没空格：ΔE
+
+还是用宏一键替换，存在遗漏：Δ*E* ，*ΔE*
 
 
 
@@ -160,7 +157,7 @@ $$ {#eq:2}
 
 一段文字一段文字一段文字, 如[@fig:1]
 
-![图注文字](./test/LTG-元素周期表.svg){#fig:1}
+![图注文字](./dir_pmw_test/LTG-元素周期表.svg){#fig:1}
 
 
 

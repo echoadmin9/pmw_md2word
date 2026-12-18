@@ -27,10 +27,12 @@ S = F.load_plugin("5_table_style.py")
 
 
 def run(src, dst, **options):
+    """静默调用 table_style.process（自检只关心断言结果）。"""
     return F.silenced(S.process, src, dst, **options)
 
 
 def main():
+    """依次跑 5 组断言，全部通过返回 0。"""
     tmpdir = Path(tempfile.mkdtemp(prefix="pmw_table_style_selftest_"))
     try:
         src = F.build(tmpdir / "edge.docx")

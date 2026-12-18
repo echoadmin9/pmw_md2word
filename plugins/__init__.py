@@ -21,11 +21,12 @@ plugins —— pmw_md2word 的插件包
     rsvg-convert + GNU parallel + sha256sum 齐全时选用。）
 
 核心（core/make_word.py 的 MakeWord）按本清单调度：
-  - 启用 / 关闭：MakeWord(..., plugins=[...]) 或 {"短名": False}；构造后
-    也可改 plugin_enabled[短名] / set_plugin_enabled(短名, False)。
-    默认全部启用。
+  - 启用 / 关闭：写在 config.py 的 PLUGINS（见 core/config.py），或用
+    MakeWord(..., plugins=[...]) / {"短名": False}；构造后也能改
+    plugin_enabled[短名] / set_plugin_enabled(短名, False)。默认全部启用。
   - 参数：Plugin.config 把「插件自己的关键字参数」映射到 MakeWord 的
-    属性名（5_table_style 的四个属性定义在 MakeWord 类上）。
+    属性名（table_style 四条、symbol_font 四条，默认值见 MakeWord 类属性）。
+    config.py 的 TABLE_STYLE / SYMBOL_FONT 走的就是这张表。
 """
 
 from dataclasses import dataclass, field
@@ -84,7 +85,17 @@ PLUGINS = [
             "line_spacing": "table_line_spacing",
         },
     ),
-    Plugin("symbol_font", "6_symbol_font.py", "docx"),
+    Plugin(
+        "symbol_font",
+        "6_symbol_font.py",
+        "docx",
+        config={
+            "font": "symbol_font_name",
+            "lang": "symbol_font_lang",
+            "extra_symbols": "symbol_extra_symbols",
+            "symbols": "symbol_symbols",
+        },
+    ),
 ]
 
 PLUGIN_NAMES = [plugin.name for plugin in PLUGINS]

@@ -122,6 +122,7 @@ def part_text(data):
 
 
 def check(name, condition, detail=""):
+    """断言一项并在失败时抛 AssertionError（打印 [ok]/[FAIL]）。"""
     status = "ok" if condition else "FAIL"
     print(f"  [{status}] {name}" + (f" — {detail}" if detail else ""))
     if not condition:

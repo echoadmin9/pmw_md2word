@@ -15,6 +15,9 @@
 #
 #   结构与 pmw / pmw.bat 相同：入口（本脚本）→ 核心（core/）→ 插件（plugins/）。
 #   入口只负责启动与排版流程；步骤 ③④ 与 Python 流程调用的是同一份实现。
+#   可选配置文件 config.py（项目目录 > 包根 > 内置默认，两处都缺也能跑）：
+#   插件开关 / 插件参数 / SVG_DPI / SVG_JOBS 由 core/config.py 读出，
+#   与 core/make_word.py 走同一份逻辑（含 [CONFIG] 行与 [PLUGIN] 开关状态）。
 #
 #   本脚本与 pmw / pmw.bat（core/cli.py → core/make_word.py）行为一致：参数、
 #   路径规则、资源回退、SVG 后端选择、输出编码与日志格式均相同（含 [PLUGIN]
@@ -572,6 +575,38 @@ fi
 
 
 # ------------------------------------------------------------
+# 配置: 读可选 config.py（项目目录 > 包根 > 内置默认；两处都缺也能跑）
+# 由 core/config.py 算出变量（与 core/make_word.py 同一份逻辑）：
+#   CFG_CONFIG_DISPLAY        [CONFIG] 行的显示文本
+#   CFG_SVG_DPI/CFG_SVG_JOBS  SVG→PNG 的分辨率与并行数
+#   CFG_PLUGIN_<短名>=0|1     各插件开关
+#   CFG_WARNINGS=(…)          config.py 的提醒（未知配置项等）
+# 放在 [ENCODING]/[PYTHON] 之前，与 Python 入口一致：
+#   config.py 出错时只打那一行 [ERROR] 就退出，不先输出启动信息。
+#   python3 还不存在时先跳过，由下面的命令检查统一报错。
+# ------------------------------------------------------------
+if command -v python3 > /dev/null 2>&1; then
+    CFG_CONFIG_OUTPUT="$(python3 "$SCRIPT_DIR/core/config.py" "$PROJECT_DIR" 2>&1)" \
+        && CFG_CONFIG_STATUS=0 || CFG_CONFIG_STATUS=$?
+    if [[ "$CFG_CONFIG_STATUS" -ne 0 ]]; then
+        print_error "$CFG_CONFIG_OUTPUT"
+        exit 1
+    fi
+    eval "$CFG_CONFIG_OUTPUT"
+else
+    CFG_CONFIG_DISPLAY="使用内置默认"
+    CFG_SVG_DPI=300
+    CFG_SVG_JOBS=256
+    CFG_WARNINGS=()
+fi
+
+# config.py 的提醒先入队（与 Python 入口一样排在其它启动警告之前）
+for CFG_WARNING in "${CFG_WARNINGS[@]}"; do
+    add_warning "$CFG_WARNING"
+done
+
+
+# ------------------------------------------------------------
 # 编码 / 解释器信息: 与 core/make_word.py 相同的选项行与说明
 # 总耗时起点与 core/make_word.py 一样，在打印启动信息之前开始计时。
 # ------------------------------------------------------------
@@ -628,8 +663,8 @@ fi
 
 # ------------------------------------------------------------
 # 文件检查: 缺失的文件一次性列出并退出
-# 列表与 core/make_word.py 的 check() 完全一致（含核心辅助、Lua 公共模块、
-# 跨平台版 SVG 插件与两个 docx 后处理插件）
+# 列表与 core/make_word.py 的 check() 完全一致：核心脚本总是要，
+# 插件文件只查「启用的插件」（被 config.py 关掉的插件缺文件也不报错）
 # ------------------------------------------------------------
 REQUIRED_FILES=(
     "$MARKDOWN_PATH"
@@ -641,14 +676,22 @@ REQUIRED_FILES=(
     "$SCRIPT_DIR/$HELPER_FILENAME"
 )
 
-for LUA_FILTER_NAME in "${LUA_FILTER_FILENAMES[@]}"; do
-    REQUIRED_FILES+=("$SCRIPT_DIR/$LUA_FILTER_NAME")
-done
+# add_required_plugin <开关值 0/1> <相对包根的路径>
+add_required_plugin() {
+    [[ "${1:-1}" == "1" ]] || return 0
+    REQUIRED_FILES+=("$SCRIPT_DIR/$2")
+}
+add_required_plugin "${CFG_PLUGIN_fix_etal:-1}"     "${LUA_FILTER_FILENAMES[0]}"
+add_required_plugin "${CFG_PLUGIN_breaks:-1}"       "${LUA_FILTER_FILENAMES[1]}"
+add_required_plugin "${CFG_PLUGIN_replace_nbsp:-1}" "${LUA_FILTER_FILENAMES[2]}"
+add_required_plugin "${CFG_PLUGIN_svg_cache:-1}"    "$SVG_FILTER_PORTABLE"
+add_required_plugin "${CFG_PLUGIN_table_style:-1}"  "$TABLE_STYLE_PLUGIN_FILENAME"
+add_required_plugin "${CFG_PLUGIN_symbol_font:-1}"  "$SYMBOL_FONT_PLUGIN_FILENAME"
 
-REQUIRED_FILES+=("$SCRIPT_DIR/$SVG_FILTER_PORTABLE")
-REQUIRED_FILES+=("$SCRIPT_DIR/$LUA_COMMON_FILENAME")
-REQUIRED_FILES+=("$SCRIPT_DIR/$TABLE_STYLE_PLUGIN_FILENAME")
-REQUIRED_FILES+=("$SCRIPT_DIR/$SYMBOL_FONT_PLUGIN_FILENAME")
+# Lua 公共模块：只要启用了任一 Lua 插件就需要（与 check() 相同）
+if [[ "${CFG_PLUGIN_fix_etal:-1}${CFG_PLUGIN_breaks:-1}${CFG_PLUGIN_replace_nbsp:-1}${CFG_PLUGIN_svg_cache:-1}" == *1* ]]; then
+    REQUIRED_FILES+=("$SCRIPT_DIR/$LUA_COMMON_FILENAME")
+fi
 
 MISSING_FILES=()
 
@@ -774,17 +817,23 @@ fi
 
 print_info "OUTPUT" "$(format_option "-output/-o" "$FINAL_DOCX_PATH")"
 
+# 配置文件来源一行：读到哪份 config.py（或「使用内置默认」），与 Python 入口一致
+print_info "CONFIG" "$(format_option "config.py" "$CFG_CONFIG_DISPLAY")"
+
 # 所有启动阶段警告统一放在信息块最后
 print_warnings
 
 # 警告之后输出插件信息：与 core/make_word.py 的 _print_plugin_info 同格式
-# （每个插件一行：`[PLUGIN  ] 短名 : 启用`；本脚本没有插件开关，恒为「启用」）
-print_info "PLUGIN" "$(format_option "fix_etal"     "启用")"
-print_info "PLUGIN" "$(format_option "breaks"       "启用")"
-print_info "PLUGIN" "$(format_option "replace_nbsp" "启用")"
-print_info "PLUGIN" "$(format_option "svg_cache"    "启用")"
-print_info "PLUGIN" "$(format_option "table_style"  "启用")"
-print_info "PLUGIN" "$(format_option "symbol_font"  "启用")"
+# （每个插件一行：`[PLUGIN  ] 短名 : 启用/未启用`，开关取自 config.py）
+plugin_state() {
+    [[ "${1:-1}" == "1" ]] && printf '启用' || printf '未启用'
+}
+print_info "PLUGIN" "$(format_option "fix_etal"     "$(plugin_state "${CFG_PLUGIN_fix_etal:-1}")")"
+print_info "PLUGIN" "$(format_option "breaks"       "$(plugin_state "${CFG_PLUGIN_breaks:-1}")")"
+print_info "PLUGIN" "$(format_option "replace_nbsp" "$(plugin_state "${CFG_PLUGIN_replace_nbsp:-1}")")"
+print_info "PLUGIN" "$(format_option "svg_cache"    "$(plugin_state "${CFG_PLUGIN_svg_cache:-1}")")"
+print_info "PLUGIN" "$(format_option "table_style"  "$(plugin_state "${CFG_PLUGIN_table_style:-1}")")"
+print_info "PLUGIN" "$(format_option "symbol_font"  "$(plugin_state "${CFG_PLUGIN_symbol_font:-1}")")"
 
 # 两个后端的可用性一并列出；rsvg-convert 后固定两个空格，与 Python 入口一致
 print_info "BACKEND" \
@@ -799,8 +848,8 @@ export SVG_PROJECT_NAME="$PROJECT_NAME"
 export SVG_MD_BASENAME="$MARKDOWN_BASENAME"
 export SVG_PYTHON="$(command -v python3)"
 export SVG_HELPER="$SCRIPT_DIR/$HELPER_FILENAME"
-export SVG_DPI=300
-export SVG_JOBS=256
+export SVG_DPI="$CFG_SVG_DPI"
+export SVG_JOBS="$CFG_SVG_JOBS"
 
 # 与 core/make_word.py 一样：选定后端才写入 SVG_BACKEND，helper 据此转换
 if [[ -n "$SELECTED_SVG_BACKEND" ]]; then
@@ -809,13 +858,18 @@ fi
 
 mkdir -p -- "$CACHE_DIR"
 
-# 前 3 个过滤器 + 按后端选定的第 4 个过滤器；
-# 使用绝对路径，pandoc 的 "Running filter ..." 行与各过滤器的
+# 启用的 Lua 插件依次作为 --lua-filter（4_svg_cache 按后端选定）；
+# 使用绝对路径，pandoc 的 "Running filter ..." 行与各插件的
 # [FILTER] 脚本路径才会与 pmw 流程完全一致。
 LUA_FILTER_ARGS=()
-for LUA_FILTER_NAME in "${LUA_FILTER_FILENAMES[@]}" "$SVG_FILTER_FILENAME"; do
-    LUA_FILTER_ARGS+=("--lua-filter=$SCRIPT_DIR/$LUA_FILTER_NAME")
-done
+add_lua_filter() {
+    [[ "${1:-1}" == "1" ]] || return 0
+    LUA_FILTER_ARGS+=("--lua-filter=$SCRIPT_DIR/$2")
+}
+add_lua_filter "${CFG_PLUGIN_fix_etal:-1}"     "${LUA_FILTER_FILENAMES[0]}"
+add_lua_filter "${CFG_PLUGIN_breaks:-1}"       "${LUA_FILTER_FILENAMES[1]}"
+add_lua_filter "${CFG_PLUGIN_replace_nbsp:-1}" "${LUA_FILTER_FILENAMES[2]}"
+add_lua_filter "${CFG_PLUGIN_svg_cache:-1}"    "$SVG_FILTER_FILENAME"
 
 # Pandoc 在项目目录的父目录中运行，与 core/make_word.py 的 cwd 一致，
 # 保证 Lua 过滤器解析“项目名/相对路径”的方式完全相同。
@@ -891,10 +945,15 @@ print_info "DONE" "pandoc done!"
 # --no-banner：只关掉子进程的 [ENCODING] 说明行与块尾分隔线；块首分隔线
 # 由脚本自己打印（与 pmw 流程的分隔线结构逐行一致）。
 # ------------------------------------------------------------
-python3 "$SCRIPT_DIR/$RESTORE_SVG_SCRIPT_FILENAME" --no-banner \
-    "$INTERMEDIATE_DOCX_PATH" \
-    "$FINAL_DOCX_PATH" \
-    "$SVG_MANIFEST_PATH"
+if [[ "${CFG_PLUGIN_svg_cache:-1}" == "1" ]]; then
+    python3 "$SCRIPT_DIR/$RESTORE_SVG_SCRIPT_FILENAME" --no-banner \
+        "$INTERMEDIATE_DOCX_PATH" \
+        "$FINAL_DOCX_PATH" \
+        "$SVG_MANIFEST_PATH"
+else
+    # 与 core/make_word.py 相同的提示（manifest 由 svg_cache 插件生成）
+    print_warn "插件 svg_cache 已关闭，跳过步骤 ③ 的恢复 SVG。"
+fi
 
 # ------------------------------------------------------------
 # 步骤 4: docx 后处理插件（按插件清单顺序依次执行）
@@ -904,10 +963,15 @@ python3 "$SCRIPT_DIR/$RESTORE_SVG_SCRIPT_FILENAME" --no-banner \
 # 是同一份实现（core/make_word.py 的 _apply_docx_plugins）。
 # --no-banner 约定同 core/restore_svg.py（块首分隔线仍由插件自己打印）。
 # ------------------------------------------------------------
-python3 "$SCRIPT_DIR/$TABLE_STYLE_PLUGIN_FILENAME" --no-banner \
-    "$FINAL_DOCX_PATH"
-python3 "$SCRIPT_DIR/$SYMBOL_FONT_PLUGIN_FILENAME" --no-banner \
-    "$FINAL_DOCX_PATH"
+# 只运行启用的插件；插件自己会读 config.py 取本插件参数（与核心调用同一份实现）
+if [[ "${CFG_PLUGIN_table_style:-1}" == "1" ]]; then
+    python3 "$SCRIPT_DIR/$TABLE_STYLE_PLUGIN_FILENAME" --no-banner \
+        "$FINAL_DOCX_PATH"
+fi
+if [[ "${CFG_PLUGIN_symbol_font:-1}" == "1" ]]; then
+    python3 "$SCRIPT_DIR/$SYMBOL_FONT_PLUGIN_FILENAME" --no-banner \
+        "$FINAL_DOCX_PATH"
+fi
 
 print_separator
 print_info "DONE" "all done!"

@@ -87,6 +87,9 @@ pmw test/main.md -encoding utf-8     # 强制终端输出编码（乱码时排�
 `[INPUT] -input/-i`（只显示 Markdown 路径，输出见下一行 `[OUTPUT]`）、
 `[OUTPUT] -output/-o`，其余为
 `[BIB] -bib`、`[CSL] -csl`、`[YAML] -yaml`、`[DOCX] -docx`、`[SVG] -svg`。
+随后一行 `[CONFIG  ] config.py` 说明读到的是哪份 `config.py`
+（`pmw_md2word/config.py` = 包内默认、项目目录的绝对路径 = 项目配置、
+`使用内置默认` = 两处都没有，见下文「配置文件 config.py」）。
 信息块最后还会输出一行 `[BACKEND]`，直接列出两个后端是否可用，
 例如 `rsvg-convert  : 可用；resvg : 不可用`。
 
@@ -225,7 +228,46 @@ mw = MakeWord("test/main.md")
 mw.set_plugin_enabled("symbol_font", False)   # 关掉某个插件（默认全部启用）
 mw.table_line_spacing = 1.5                   # 改插件参数
 mw.convert()
+
+# SVG→PNG 的分辨率 / 并行数（默认取自 config.py 的 SVG_DPI / SVG_JOBS）
+MakeWord("test/main.md", dpi=600, jobs=8).convert()
 ```
+
+## 配置文件 config.py（可选）
+
+不想改命令行、也不想改代码时，放一个 `config.py` 就能调插件：
+
+- **位置**：包根（与 `pmw` 同级）那份是包自带默认配置；
+  输入 md 所在**项目目录**里若有 `config.py`，那份优先（只覆盖它写了的项）。
+  **两处都没有也能正常运行**（使用内置默认值，不报错）。
+- **优先级**：命令行选项 > `MakeWord(...)` 参数 > 项目 `config.py` > 包根 `config.py` > 内置默认
+- **只认这 4 块**（其余全大写名会给一行 `[WARNING] 未知配置项: …`）：
+
+```python
+PLUGINS = {                 # 插件开关：默认全部启用；也可写 list 只启用列出的
+    "fix_etal": True, "breaks": True, "replace_nbsp": True,
+    "svg_cache": True, "table_style": True, "symbol_font": True,
+}
+
+TABLE_STYLE = {             # 5_table_style 的参数
+    "top_border_pt": 1.5, "header_border_pt": 0.75,
+    "bottom_border_pt": 1.5, "line_spacing": 1.25,
+}
+
+SYMBOL_FONT = {             # 6_symbol_font 的参数
+    "font": "Times New Roman", "lang": "en-US",
+    "extra_symbols": [],    # 追加到内置 97 个码位之外；"symbols": [...] 则整体替换
+}
+
+SVG_DPI = 300               # SVG→PNG 分辨率（命令行没有的两个量放这里）
+SVG_JOBS = 256              # SVG 并行转换线程数
+```
+
+启动日志里的 `[CONFIG  ]` 行会说明读到了哪份：
+`pmw_md2word/config.py` = 包内默认，项目目录的绝对路径 = 项目配置，
+`使用内置默认` = 两处都没有。
+取值非法（负数、非正整数、未知插件名、符号非单字符等）会直接报错退出，
+并指明文件与项名；`pmw` 与 `pmw_md2word.sh` 读的是同一份配置、同一套逻辑。
 
 ## 输出与缓存
 
@@ -282,15 +324,16 @@ mw.convert()
     `[DONE] all done!` 块）提供，因此任意两行之间不会出现相邻重复的分隔线。
 
 - 插件短名与开关：`fix_etal` / `breaks` / `replace_nbsp` / `svg_cache` /
-  `table_style` / `symbol_font`；`MakeWord(..., plugins=...)` 见上文
-  “Python 接口”。关闭 `svg_cache` 时步骤 ③ 的恢复 SVG 会一并跳过
-  （manifest 由该插件生成）。
+  `table_style` / `symbol_font`；开关与参数既可以写在项目目录的
+  `config.py`（见上文），也可以用 `MakeWord(..., plugins=...)` 等参数合并。
+  关闭 `svg_cache` 时步骤 ③ 的恢复 SVG 会一并跳过（manifest 由该插件生成）。
 - 自检（各一个，全部在临时目录里跑）：
 
 ```sh
 python3 tests/table_style_selftest.py
 python3 tests/symbol_font_selftest.py
 python3 tests/makeword_plugin_selftest.py
+python3 tests/config_selftest.py
 ```
 
 ## 全部入口一览

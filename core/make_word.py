@@ -14,7 +14,9 @@ __main__.py）转发。
   ④ style     插件 plugins/5_table_style.py（经典三线表 + 行距）与
               plugins/6_symbol_font.py（科学符号字体）依次对输出 docx 做后处理
 
-  三步之间用项目目录 tmp/ 下的中间文件衔接；最终输出 项目目录/文件名.docx。
+  ②③④ 之间用项目目录 tmp/ 下的中间文件衔接；最终输出 项目目录/文件名.docx。
+  可选配置文件 config.py（见 core/config.py；两处都缺也能跑）决定插件开关、
+  插件参数与 SVG_DPI / SVG_JOBS：项目目录（md 所在目录）> 包根 > 内置默认。
 
 资源与插件路径（相对包根目录 ROOT，可用构造参数覆盖；绝对路径直接使用）：
   core/helper.py              编码协商 / 后端探测 / 并行转换辅助（核心与插件共用）
@@ -35,6 +37,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import config as _config
 from . import helper as _helper
 from . import restore_svg as _restore_svg
 from .console import (
@@ -144,20 +147,26 @@ class MakeWord:
       root（包根目录）
     可调配置：
       pandoc / pandoc_crossref（可执行文件名或路径）
-      dpi（SVG → PNG 分辨率） / jobs（并行转换线程数）
       资源文件名：BIBLIOGRAPHY_FILENAME / FALLBACK_BIBLIOGRAPHY_DIR
         CSL_STYLE_FILENAME / REFERENCE_DOC_FILENAME / METADATA_FILENAME
         RESTORE_SVG_SCRIPT_FILENAME / HELPER_FILENAME
         资源文件优先 *.md 所在项目目录下的同名文件（按文件名匹配），
         缺失时回退包根目录；绝对路径直接使用
+      dpi（SVG → PNG 分辨率） / jobs（并行转换线程数）：None 表示用
+        config.py 的 SVG_DPI / SVG_JOBS（默认 300 / 256）
+      可选配置 config.py（core/config.py；两处都缺也能跑）：
+        项目目录 > 包根 > 内置默认，只含 插件开关 PLUGINS、插件参数
+        TABLE_STYLE / SYMBOL_FONT、SVG_DPI / SVG_JOBS
       插件开关与参数（清单见 plugins/__init__.py 的 PLUGINS）：
-        plugins=None                全部启用（默认）
+        plugins=None                用 config.py 的 PLUGINS（默认全部启用）
         plugins=["table_style"]     只启用列出的插件
         plugins={"symbol_font": False}
         构造后也可用 plugin_enabled[短名] / set_plugin_enabled(短名, False) 改；
         插件参数是类属性（子类、实例或构造参数同名覆盖）：
           table_top_border_pt=1.5     table_header_border_pt=0.75
           table_bottom_border_pt=1.5  table_line_spacing=1.25
+          symbol_font_name="Times New Roman"  symbol_font_lang="en-US"
+          symbol_extra_symbols=()             symbol_symbols=None
       命令行覆盖（对应 -input/-i、-bib / -csl / -yaml / -docx、
         -output/-o / -svg / -encoding）：
         md_input 为首个参数（也可由 -input/-i 指定）；bib / csl / yaml /
@@ -170,9 +179,12 @@ class MakeWord:
     """
 
     # ------------------------------------------------------------
-    # 插件默认参数（类属性；子类、实例或构造参数同名覆盖）
-    #   table_style 插件（plugins/5_table_style.py）：
-    #     三线表三条线的粗细（pt）+ 单元格段落行距（倍数）
+    # 插件参数的默认值（类属性）
+    # 取值优先级：类属性（内置默认）< config.py < 构造参数
+    #   table_style（plugins/5_table_style.py）：三线表三条线的粗细（pt）
+    #     + 单元格段落行距（倍数）
+    #   symbol_font（plugins/6_symbol_font.py）：西文字体、校对语言、
+    #     符号清单（追加 extra_symbols / 整体替换 symbols）
     # ------------------------------------------------------------
 
     table_top_border_pt = 1.5        # 表格上边框（pt）
@@ -180,14 +192,19 @@ class MakeWord:
     table_bottom_border_pt = 1.5     # 表格下边框（pt）
     table_line_spacing = 1.25        # 单元格段落行距（倍）
 
+    symbol_font_name = "Times New Roman"   # 命中符号的西文字体
+    symbol_font_lang = "en-US"             # 命中符号的校对语言
+    symbol_extra_symbols = ()              # 追加到内置 97 个码位之外
+    symbol_symbols = None                  # 给了就完全替换内置清单
+
     def __init__(
         self,
         md_input=DEFAULT_MARKDOWN_INPUT,
         *,
         pandoc="pandoc",
         pandoc_crossref="pandoc-crossref",
-        dpi=_helper.DEFAULT_DPI,
-        jobs=_helper.DEFAULT_JOBS,
+        dpi=None,
+        jobs=None,
         BIBLIOGRAPHY_FILENAME=BIBLIOGRAPHY_FILENAME,
         FALLBACK_BIBLIOGRAPHY_DIR=FALLBACK_BIBLIOGRAPHY_DIR,
         CSL_STYLE_FILENAME=CSL_STYLE_FILENAME,
@@ -200,6 +217,10 @@ class MakeWord:
         table_header_border_pt=None,
         table_bottom_border_pt=None,
         table_line_spacing=None,
+        symbol_font_name=None,
+        symbol_font_lang=None,
+        symbol_extra_symbols=None,
+        symbol_symbols=None,
         bib=None,
         csl=None,
         yaml=None,
@@ -212,27 +233,17 @@ class MakeWord:
         self.md_input = md_input
         self.pandoc = pandoc
         self.pandoc_crossref = pandoc_crossref
-        self.dpi = dpi
-        self.jobs = jobs
         self.root = ROOT
-        # 启动阶段（check/后端选择/包内示例）产生的警告暂存于此，
+        # 启动阶段（config 提醒 / check / 后端选择 / 包内示例）产生的警告暂存于此，
         # 由 convert() 在全部资源行打印完后统一输出，避免打断信息块。
         self._warnings = []
 
-        # 参数校验：避免错误值在深层（helper/Lua/pandoc）以晦涩报错暴露
+        # dpi / jobs：None 表示沿用配置（config.py 的 SVG_DPI / SVG_JOBS，默认 300 / 256）
         for name, value in (("dpi", dpi), ("jobs", jobs)):
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            ):
                 raise MakeWordError(f"{name} 必须为正整数: {value!r}")
-
-        self._init_plugins(
-            plugins,
-            {
-                "table_top_border_pt": table_top_border_pt,
-                "table_header_border_pt": table_header_border_pt,
-                "table_bottom_border_pt": table_bottom_border_pt,
-                "table_line_spacing": table_line_spacing,
-            },
-        )
 
         # -svg：只校验名称是否为已知后端；是否已安装在 convert() 中
         # 由 helper.resolve_backend() 按实际环境检测并给出准确提示
@@ -270,6 +281,29 @@ class MakeWord:
             self.using_test_example,
         ) = self._normalize_input(md_input)
         self.markdown_basename = Path(self.markdown_filename).stem
+
+        # 读可选配置 config.py（项目目录 > 包根 > 内置默认），
+        # 再用它补齐 dpi / jobs 与插件开关、插件参数的默认值
+        try:
+            self._settings = _config.load(self.project_dir)
+        except _config.ConfigError as exc:
+            raise MakeWordError(str(exc))
+        self.dpi = dpi if dpi is not None else self._settings.svg_dpi
+        self.jobs = jobs if jobs is not None else self._settings.svg_jobs
+
+        self._init_plugins(
+            plugins,
+            {
+                "table_top_border_pt": table_top_border_pt,
+                "table_header_border_pt": table_header_border_pt,
+                "table_bottom_border_pt": table_bottom_border_pt,
+                "table_line_spacing": table_line_spacing,
+                "symbol_font_name": symbol_font_name,
+                "symbol_font_lang": symbol_font_lang,
+                "symbol_extra_symbols": symbol_extra_symbols,
+                "symbol_symbols": symbol_symbols,
+            },
+        )
 
         self.word_output_filename = f"{self.markdown_basename}.docx"
         self.intermediate_docx_filename = (
@@ -322,21 +356,39 @@ class MakeWord:
             )
 
     def _init_plugins(self, plugins, overrides):
-        """初始化插件开关与插件参数。
+        """初始化插件开关与插件参数（取值优先级见下）。
 
-        plugins  → plugins/__init__.py 的 resolve_enabled() 三种写法；
-        overrides → {MakeWord 属性名: 构造参数值}，None 表示沿用类属性默认值。
+        plugins   → 构造参数 plugins=（None / 名称序列 / {短名: bool}）；
+                    None 时沿用 config.py 的 PLUGINS，再回退「全部启用」
+        overrides → {MakeWord 属性名: 构造参数值}，None 表示不覆盖
+
+        插件参数的优先级（由低到高）：
+          1. 类属性（内置默认，见类顶部的 table_* / symbol_* 属性）
+          2. config.py 的 TABLE_STYLE / SYMBOL_FONT（只覆盖写了的项）
+          3. 构造参数（本方法的 overrides）
+        属性名与插件关键字参数的对应关系写在 plugins/__init__.py 的
+        Plugin.config 里（例如 top_border_pt → table_top_border_pt）。
         """
+        # ---- 1) 插件开关 ----
+        spec = plugins if plugins is not None else self._settings.plugins
         try:
-            self.plugin_enabled = _plugins.resolve_enabled(plugins)
+            self.plugin_enabled = _plugins.resolve_enabled(spec)
         except ValueError as exc:
             raise MakeWordError(str(exc))
 
+        # ---- 2) 插件参数：config.py 覆盖类属性 ----
+        for plugin_name, options in self._settings.plugin_overrides().items():
+            plugin = _plugins.PLUGIN_BY_NAME[plugin_name]
+            for keyword, value in options.items():
+                setattr(self, plugin.config[keyword], value)
+
+        # ---- 3) 构造参数覆盖上面的一切 ----
         for name, value in overrides.items():
             if value is not None:
                 setattr(self, name, value)
 
-        # 参数校验：边框粗细为非负 pt，行距为正数倍
+        # ---- 4) 校验 ----
+        # 三线表：三边为非负 pt、行距为正数倍
         for name in ("table_top_border_pt", "table_header_border_pt",
                      "table_bottom_border_pt"):
             value = getattr(self, name)
@@ -349,6 +401,24 @@ class MakeWord:
             raise MakeWordError(
                 f"table_line_spacing 必须为正数（倍数）: {spacing!r}"
             )
+        # 符号字体：字体/语言为非空字符串，符号清单为单字符列表（或 None）
+        for name in ("symbol_font_name", "symbol_font_lang"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise MakeWordError(f"{name} 必须为非空字符串: {value!r}")
+        for name in ("symbol_extra_symbols", "symbol_symbols"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, str) or not isinstance(value, (list, tuple)):
+                raise MakeWordError(
+                    f"{name} 必须是单字符字符串的列表（或 None）: {value!r}"
+                )
+            for item in value:
+                if not isinstance(item, str) or len(item) != 1:
+                    raise MakeWordError(
+                        f"{name} 里有非单字符项: {item!r}"
+                    )
 
     # ------------------------------------------------------------
     # 输入路径：规范化 → 返回（项目目录、Markdown 路径、项目名、
@@ -467,7 +537,7 @@ class MakeWord:
         """检查命令与必需文件，缺失的一次性列出（抛 MakeWordError）。
 
         顺序：外部命令（pandoc、pandoc-crossref）→ 参考文献回退 →
-        输入与全部资源文件（CSL、元数据、模板、恢复脚本、Lua 过滤器）。
+        输入与全部资源文件（CSL、元数据、模板、核心脚本、启用的插件文件）。
         参考文献回退等警告暂存到 _warnings，由 convert() 统一在末尾输出。
         """
         missing_commands = [
@@ -614,6 +684,8 @@ class MakeWord:
 
         # check() 只把回退类警告暂存到 _warnings，等资源行全部打印后再输出
         self._warnings.clear()
+        # config.py 的提醒（未知配置项等）排在其它启动警告之前
+        self._warnings.extend(self._settings.warnings)
         self.check()
 
         # 资源行：输入行只显示 Markdown 路径，输出由下一行 [OUTPUT] 单独给出
@@ -679,12 +751,17 @@ class MakeWord:
             ),
         )
 
+        # 配置文件来源一行：读到哪份 config.py（或「使用内置默认」）
+        print_info(
+            "CONFIG",
+            _helper.format_option("config.py", self._settings.display),
+        )
+
         # 所有启动阶段警告统一放在信息块最后
         for warning in self._warnings:
             print_warn(warning)
 
-        # 警告之后输出插件信息：每个插件一行，标明启用 / 未启用、
-        # 对应文件与（启用时的）当前参数
+        # 警告之后输出插件信息：每个插件一行，标明 启用 / 未启用
         self._print_plugin_info()
 
         # 两个后端的可用性一并列出，便于确认 -svg 与自动选择的环境前提；
