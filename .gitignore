@@ -1,6 +1,6 @@
 *.docx
 !ref.docx
-!dir_pmw_test/test.docx
+dir_pmw_test/test.docx
 
 tmp/
 
